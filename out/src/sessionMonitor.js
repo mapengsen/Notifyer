@@ -206,6 +206,8 @@ class CodexSessionMonitor {
         catch {
             return;
         }
+        if (!record || typeof record !== "object")
+            return;
         tracker.activity.consume(record, emitNotifications);
         if (record.type === "session_meta") {
             const meta = asRecord(record.payload);
@@ -437,7 +439,7 @@ async function collectRecentSessionFiles(root, lookbackDays, observed) {
     await collectJsonlFiles(root, files, Date.now() - lookbackDays * 24 * 60 * 60 * 1000, observed);
     return files;
 }
-async function collectJsonlFiles(folder, files, cutoff, observed) {
+async function collectJsonlFiles(folder, files, cutoff, observed, depth = 0) {
     let entries;
     try {
         entries = await vscode.workspace.fs.readDirectory(folder);
@@ -447,8 +449,8 @@ async function collectJsonlFiles(folder, files, cutoff, observed) {
     }
     for (const [name, type] of entries) {
         const uri = vscode.Uri.joinPath(folder, name);
-        if ((type & vscode.FileType.Directory) !== 0) {
-            await collectJsonlFiles(uri, files, cutoff, observed);
+        if ((type & vscode.FileType.Directory) !== 0 && depth < core_1.SESSION_FOLDER_DEPTH_LIMIT) {
+            await collectJsonlFiles(uri, files, cutoff, observed, depth + 1);
         }
     }
     const candidates = entries.filter(([name, type]) => (type & vscode.FileType.File) !== 0 && name.toLowerCase().endsWith(".jsonl"));

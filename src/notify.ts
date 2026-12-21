@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { isDesktopNotificationActivation } from "./core";
+import { isDesktopNotificationActivation, plainNotificationText } from "./core";
 import { NotificationClaimStore } from "./notificationClaimStore";
 import { notificationChannels, readDesktopNotificationPolicy } from "./notificationPolicy";
 import { atomicWriteJson } from "./floatingState";
@@ -400,7 +400,7 @@ function showInEditor(
   level: NotificationLevel,
   onOpen?: () => void,
 ): void {
-  const fullMessage = `${title}: ${message}`;
+  const fullMessage = plainNotificationText(`${title}: ${message}`);
   const openAction = "打开";
   const result = level === "error"
     ? vscode.window.showErrorMessage(fullMessage, ...(onOpen ? [openAction] : []))

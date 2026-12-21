@@ -158,6 +158,16 @@ test("Claude navigation selects the requested session ID even when chat titles a
   assert.equal(n.calls[0].args[4], true);
 });
 
+test("session IDs taken from logs cannot reach a provider command or another URI route", async () => {
+  for (const sessionId of ["../../settings", "--resume", "a/b", "", "a".repeat(129)]) {
+    for (const provider of ["claude", "codex"] as const) {
+      const n = navigator();
+      assert.equal(await n.open(session({ provider, sessionId, key: `${provider}:file:///C:/project/a.jsonl:${sessionId}` })), false);
+      assert.deepEqual([n.calls, n.routes, n.external], [[], [], []]);
+    }
+  }
+});
+
 test("unsupported Claude commands never fall back to a generic sidebar or last conversation", async () => {
   const n = navigator();
   n.api.commands.getCommands = async () => ["claude-vscode.editor.openLast", "claude-vscode.sidebar.open"];

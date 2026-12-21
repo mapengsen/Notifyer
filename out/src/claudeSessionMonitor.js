@@ -160,6 +160,8 @@ class ClaudeSessionMonitor {
         catch {
             return;
         }
+        if (!record || typeof record !== "object")
+            return;
         tracker.activity.consume(record, emitNotifications);
         tracker.sessionId = stringValue(record.sessionId) ?? tracker.sessionId;
         tracker.cwd = stringValue(record.cwd) ?? tracker.cwd;
@@ -275,7 +277,7 @@ async function collectRecentJsonlFiles(root, lookbackDays) {
     await collectJsonlFiles(root, files, cutoff);
     return files;
 }
-async function collectJsonlFiles(folder, files, cutoff) {
+async function collectJsonlFiles(folder, files, cutoff, depth = 0) {
     let entries;
     try {
         entries = await vscode.workspace.fs.readDirectory(folder);
@@ -286,7 +288,8 @@ async function collectJsonlFiles(folder, files, cutoff) {
     for (const [name, type] of entries) {
         const uri = vscode.Uri.joinPath(folder, name);
         if ((type & vscode.FileType.Directory) !== 0) {
-            await collectJsonlFiles(uri, files, cutoff);
+            if (depth < core_1.SESSION_FOLDER_DEPTH_LIMIT)
+                await collectJsonlFiles(uri, files, cutoff, depth + 1);
         }
         else if ((type & vscode.FileType.File) !== 0 && name.toLowerCase().endsWith(".jsonl")) {
             try {

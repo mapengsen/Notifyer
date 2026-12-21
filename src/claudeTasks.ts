@@ -26,7 +26,7 @@ export class ClaudeTasks {
     if (/^\s*<task-notification(?:\s|>)/i.test(notice)) {
       let changed = false;
       for (const match of notice.matchAll(/<task-notification(?:\s[^>]*)?>([\s\S]*?)<\/task-notification>/gi)) {
-        const field = (name: string): string => new RegExp(`<${name}>\\s*([^<]+?)\\s*</${name}>`, "i").exec(match[1])?.[1] ?? "";
+        const field = (name: string): string => new RegExp(`<${name}>([^<]+)</${name}>`, "i").exec(match[1])?.[1].trim() ?? "";
         if (!terminal.has(field("status").toLowerCase())) continue;
         const taskId = field("task-id"), toolId = field("tool-use-id");
         for (const [id, task] of this.calls) {
@@ -57,7 +57,7 @@ export class ClaudeTasks {
         if (query) {
           this.queries.delete(callId);
           const status = text(object(result.task).status) || text(result.status)
-            || /<status>\s*([^<]+)\s*<\/status>/i.exec(contentText(block.content))?.[1] || "";
+            || /<status>([^<]+)<\/status>/i.exec(contentText(block.content))?.[1] || "";
           if (block.is_error !== true && (query.stop || terminal.has(status.trim().toLowerCase()))) {
             for (const [key, pending] of this.calls) if (pending.taskId === query.taskId) this.calls.delete(key);
           }
