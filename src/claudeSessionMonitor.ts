@@ -2,6 +2,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
+  SESSION_FOLDER_DEPTH_LIMIT,
   isClaudeMainTaskCompletion,
   projectNameFromCwd,
   remoteHomeFromWorkspacePath,
@@ -138,6 +139,7 @@ export class ClaudeSessionMonitor implements vscode.Disposable {
     } catch {
       return;
     }
+    if (!record || typeof record !== "object") return;
 
     tracker.activity.consume(record, emitNotifications);
 
@@ -260,7 +262,7 @@ async function collectRecentJsonlFiles(root: vscode.Uri, lookbackDays: number): 
   return files;
 }
 
-async function collectJsonlFiles(folder: vscode.Uri, files: vscode.Uri[], cutoff: number): Promise<void> {
+async function collectJsonlFiles(folder: vscode.Uri, files: vscode.Uri[], cutoff: number, depth = 0): Promise<void> {
   let entries: readonly [string, vscode.FileType][];
   try {
     entries = await vscode.workspace.fs.readDirectory(folder);
@@ -270,7 +272,7 @@ async function collectJsonlFiles(folder: vscode.Uri, files: vscode.Uri[], cutoff
   for (const [name, type] of entries) {
     const uri = vscode.Uri.joinPath(folder, name);
     if ((type & vscode.FileType.Directory) !== 0) {
-      await collectJsonlFiles(uri, files, cutoff);
+      if (depth < SESSION_FOLDER_DEPTH_LIMIT) await collectJsonlFiles(uri, files, cutoff, depth + 1);
     } else if ((type & vscode.FileType.File) !== 0 && name.toLowerCase().endsWith(".jsonl")) {
       try {
         const stat = await vscode.workspace.fs.stat(uri);

@@ -1,12 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_IGNORED_TERMINAL_COMMANDS = void 0;
+exports.SESSION_FOLDER_DEPTH_LIMIT = exports.DEFAULT_IGNORED_TERMINAL_COMMANDS = void 0;
 exports.isDesktopNotificationActivation = isDesktopNotificationActivation;
 exports.stripAnsi = stripAnsi;
 exports.shouldNotifyTerminalCommand = shouldNotifyTerminalCommand;
 exports.isChildSessionMeta = isChildSessionMeta;
 exports.mergeChildSessionClassification = mergeChildSessionClassification;
 exports.isClaudeMainTaskCompletion = isClaudeMainTaskCompletion;
+exports.plainNotificationText = plainNotificationText;
 exports.normalizeTimestamp = normalizeTimestamp;
 exports.truncate = truncate;
 exports.remoteHomeFromWorkspacePath = remoteHomeFromWorkspacePath;
@@ -250,10 +251,16 @@ function isClaudeMainTaskCompletion(record) {
     }
     return message.stop_reason === "end_turn";
 }
+// Agents nest logs at most four folders deep. A linked folder can loop forever.
+exports.SESSION_FOLDER_DEPTH_LIMIT = 8;
+/** VS Code renders Markdown links in notifications. Log contents must only ever be text. */
+function plainNotificationText(value) {
+    return value.replace(/\]\(/g, "] (");
+}
 function normalizeTimestamp(value) {
     if (typeof value === "number" && Number.isFinite(value)) {
-        const timestamp = value > 100000000000 ? value : value * 1000;
-        return new Date(timestamp).toISOString();
+        const date = new Date(value > 100000000000 ? value : value * 1000);
+        return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
     }
     if (typeof value !== "string" || !value.trim()) {
         return undefined;

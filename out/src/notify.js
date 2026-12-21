@@ -335,7 +335,7 @@ async function activateNotificationTarget(options, workspacePath, projectHint, c
     }
 }
 function showInEditor(title, message, level, onOpen) {
-    const fullMessage = `${title}: ${message}`;
+    const fullMessage = (0, core_1.plainNotificationText)(`${title}: ${message}`);
     const openAction = "打开";
     const result = level === "error"
         ? vscode.window.showErrorMessage(fullMessage, ...(onOpen ? [openAction] : []))

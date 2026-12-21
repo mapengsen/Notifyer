@@ -284,3 +284,17 @@ function fixture(provider = "codex") {
         f.monitor.dispose();
     }
 });
+for (const provider of ["codex", "claude"]) {
+    (0, node_test_1.default)(`${provider} discovery skips non-object records and stops at folders nested like a link loop`, async () => {
+        const f = fixture(provider);
+        f.write(`${f.root}/project/${"loop/".repeat(30)}deep.jsonl`, [f.meta("deep")]);
+        f.write(`${f.root}/project/a.jsonl`, [null, 7, "text", f.meta("shallow")]);
+        try {
+            await f.monitor.start();
+            strict_1.default.deepEqual(f.reads, [`${f.root}/project/a.jsonl`]);
+        }
+        finally {
+            f.monitor.dispose();
+        }
+    });
+}

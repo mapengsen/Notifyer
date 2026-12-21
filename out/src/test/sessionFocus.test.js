@@ -192,6 +192,15 @@ function navigator() {
     strict_1.default.deepEqual(n.calls.map((call) => [call.command, call.args[0]]), [["claude-vscode.editor.open", "session-a"], ["claude-vscode.editor.open", "session-b"]]);
     strict_1.default.equal(n.calls[0].args[4], true);
 });
+(0, node_test_1.default)("session IDs taken from logs cannot reach a provider command or another URI route", async () => {
+    for (const sessionId of ["../../settings", "--resume", "a/b", "", "a".repeat(129)]) {
+        for (const provider of ["claude", "codex"]) {
+            const n = navigator();
+            strict_1.default.equal(await n.open(session({ provider, sessionId, key: `${provider}:file:///C:/project/a.jsonl:${sessionId}` })), false);
+            strict_1.default.deepEqual([n.calls, n.routes, n.external], [[], [], []]);
+        }
+    }
+});
 (0, node_test_1.default)("unsupported Claude commands never fall back to a generic sidebar or last conversation", async () => {
     const n = navigator();
     n.api.commands.getCommands = async () => ["claude-vscode.editor.openLast", "claude-vscode.sidebar.open"];

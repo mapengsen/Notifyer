@@ -276,10 +276,18 @@ export function isClaudeMainTaskCompletion(record: Record<string, unknown>): boo
   return (message as Record<string, unknown>).stop_reason === "end_turn";
 }
 
+// Agents nest logs at most four folders deep. A linked folder can loop forever.
+export const SESSION_FOLDER_DEPTH_LIMIT = 8;
+
+/** VS Code renders Markdown links in notifications. Log contents must only ever be text. */
+export function plainNotificationText(value: string): string {
+  return value.replace(/\]\(/g, "] (");
+}
+
 export function normalizeTimestamp(value: unknown): string | undefined {
   if (typeof value === "number" && Number.isFinite(value)) {
-    const timestamp = value > 100000000000 ? value : value * 1000;
-    return new Date(timestamp).toISOString();
+    const date = new Date(value > 100000000000 ? value : value * 1000);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
   }
   if (typeof value !== "string" || !value.trim()) {
     return undefined;

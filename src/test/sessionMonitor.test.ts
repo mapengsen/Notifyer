@@ -227,3 +227,15 @@ test("a shortened replacement log does not reuse an inactive file's historical b
     assert.equal(f.notifications.length, 0);
   } finally { f.monitor.dispose(); }
 });
+
+for (const provider of ["codex", "claude"] as const) {
+  test(`${provider} discovery skips non-object records and stops at folders nested like a link loop`, async () => {
+    const f = fixture(provider);
+    f.write(`${f.root}/project/${"loop/".repeat(30)}deep.jsonl`, [f.meta("deep")]);
+    f.write(`${f.root}/project/a.jsonl`, [null, 7, "text", f.meta("shallow")]);
+    try {
+      await f.monitor.start();
+      assert.deepEqual(f.reads, [`${f.root}/project/a.jsonl`]);
+    } finally { f.monitor.dispose(); }
+  });
+}

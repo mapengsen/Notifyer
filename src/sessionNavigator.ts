@@ -1,6 +1,9 @@
 import * as vscode from "vscode";
 import { SessionNavigationDiagnostics, StoredSession } from "./floatingState";
 
+// Session IDs come from log contents and reach a provider command or URI route.
+const sessionIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+
 /** Use provider-specific session selectors; generic sidebar/focus commands are unsafe. */
 export async function openSession(session: StoredSession, confirmsSelection?: (session: StoredSession) => boolean,
   report?: (diagnostics: SessionNavigationDiagnostics) => void): Promise<boolean> {
@@ -8,6 +11,7 @@ export async function openSession(session: StoredSession, confirmsSelection?: (s
   const extension = vscode.extensions.getExtension(extensionId);
   const trace = (phase: string, selectorAvailable?: boolean): void => report?.({ provider: session.provider,
     sessionId: session.sessionId, localExtensionVisible: Boolean(extension), selectorAvailable, phase, at: Date.now() });
+  if (!sessionIdPattern.test(session.sessionId)) { trace("invalid-session-id"); return false; }
   // A Remote window may also monitor local logs. Those sessions must not be
   // opened in a provider whose backend belongs to a different environment.
   const source = session.key.slice(session.provider.length + 1, -(session.sessionId.length + 1));

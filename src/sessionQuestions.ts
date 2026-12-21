@@ -88,7 +88,7 @@ export class SessionQuestions {
   }
 
   public consumeReplyText(value: string): void {
-    for (const match of value.matchAll(/<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>/g)) {
+    for (const match of value.matchAll(/<send_user_message_question_reply>([\s\S]*?)<\/send_user_message_question_reply>/g)) {
       let replies: unknown;
       try { replies = JSON.parse(match[1]); } catch { continue; }
       if (!Array.isArray(replies)) continue;
