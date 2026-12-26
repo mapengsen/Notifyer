@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getNotificationDiagnostics = getNotificationDiagnostics;
 exports.initializeNotifications = initializeNotifications;
+exports.watchNotificationWindow = watchNotificationWindow;
 exports.areDesktopNotificationsEnabled = areDesktopNotificationsEnabled;
 exports.focusClaudePage = focusClaudePage;
 exports.focusOriginatingWindow = focusOriginatingWindow;
@@ -54,6 +55,7 @@ let notificationClaimStore;
 let desktopNotificationPolicyPath;
 let originatingWindowHandle = "";
 let windowCaptureGeneration = 0;
+let notificationGeneration = 0;
 const notificationDiagnostics = {
     clickCount: 0,
     lastCallbackAt: "",
@@ -84,6 +86,8 @@ function initializeNotifications(context) {
         (0, floatingState_1.atomicWriteJson)(desktopNotificationPolicyPath, { desktopEnabled: enabled, updatedAt: Date.now() });
         await vscode.window.showInformationMessage(`Notifyer：桌面通知已${enabled ? "开启" : "关闭"}。`);
     }));
+}
+function watchNotificationWindow(context) {
     notificationClaimStore = new notificationClaimStore_1.NotificationClaimStore(path.join(context.globalStorageUri.fsPath, "notification-claims"));
     try {
         notificationClaimStore.pruneExpiredClaims();
@@ -91,13 +95,17 @@ function initializeNotifications(context) {
     catch (error) {
         console.error("[codex-task-companion] failed to prune notification claims", error);
     }
-    windowsNotificationRegistration = registerWindowsNotificationApp(context);
-    if (process.platform !== "win32")
-        return;
-    context.subscriptions.push(vscode.window.onDidChangeWindowState((state) => {
-        trackOriginatingWindow(state.focused);
-    }));
-    trackOriginatingWindow(vscode.window.state.focused);
+    const listener = process.platform === "win32"
+        ? vscode.window.onDidChangeWindowState((state) => trackOriginatingWindow(state.focused)) : undefined;
+    if (listener)
+        trackOriginatingWindow(vscode.window.state.focused);
+    return { dispose() {
+            listener?.dispose();
+            notificationGeneration++;
+            windowCaptureGeneration++;
+            originatingWindowHandle = "";
+            notificationClaimStore = undefined;
+        } };
 }
 function areDesktopNotificationsEnabled() {
     return (0, notificationPolicy_1.readDesktopNotificationPolicy)(desktopNotificationPolicyPath);
@@ -348,6 +356,7 @@ function showInEditor(title, message, level, onOpen) {
     }
 }
 async function notifyDesktop(title, message, level = "info", kind = "codex", options = {}) {
+    const generation = notificationGeneration;
     const mode = getMode();
     const channels = (0, notificationPolicy_1.notificationChannels)(mode, areDesktopNotificationsEnabled());
     if (!channels.desktop && !channels.editor)
@@ -371,6 +380,8 @@ async function notifyDesktop(title, message, level = "info", kind = "codex", opt
     const targetProjectHint = options.projectHint ?? getWorkspaceProjectName();
     if (process.platform === "win32" && !originatingWindowHandle && vscode.window.state.focused) {
         const handle = await captureForegroundVsCodeWindow();
+        if (generation !== notificationGeneration)
+            return deliveryResult(false, "suppressed-muted");
         if (handle && vscode.window.state.focused)
             originatingWindowHandle = handle;
     }
@@ -396,8 +407,10 @@ async function notifyDesktop(title, message, level = "info", kind = "codex", opt
         }
         return deliveryResult(true, "vscode-fallback");
     }
-    if (process.platform === "win32") {
-        await windowsNotificationRegistration;
+    if (process.platform === "win32" && extensionContext) {
+        await (windowsNotificationRegistration ??= registerWindowsNotificationApp(extensionContext));
+        if (generation !== notificationGeneration)
+            return deliveryResult(false, "suppressed-muted");
     }
     return new Promise((resolve) => {
         let settled = false;
@@ -424,6 +437,10 @@ async function notifyDesktop(title, message, level = "info", kind = "codex", opt
                 ...(process.platform === "win32" ? { appName: NOTIFYER_APP_ID } : {}),
             };
             notifier.notify(notificationOptions, (error, response, metadata) => {
+                if (generation !== notificationGeneration) {
+                    finish({ delivered: false, outcome: "suppressed-muted" });
+                    return;
+                }
                 if (error) {
                     console.error("[codex-task-companion] desktop notification failed", error);
                     if (mode === "Desktop") {

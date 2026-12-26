@@ -48,6 +48,7 @@ const sessionSelection_1 = require("./sessionSelection");
 const floatingState_1 = require("./floatingState");
 class FloatingPanel {
     context;
+    onMonitoringChanged;
     windowId = (0, node_crypto_1.randomUUID)();
     sessions = new Map();
     root;
@@ -65,39 +66,42 @@ class FloatingPanel {
     viewMonitor;
     lastNavigation;
     statusItem;
-    statusTimer;
+    controlWatcher;
+    questionTimers = new Set();
+    active = false;
     output = vscode.window.createOutputChannel("Notifyer Floating Window");
-    constructor(context) {
+    constructor(context, onMonitoringChanged = () => { }) {
         this.context = context;
+        this.onMonitoringChanged = onMonitoringChanged;
         this.root = path.join(context.globalStorageUri.fsPath, "floating-panel");
-        if (process.platform !== "win32")
-            return;
+        const windows = process.platform === "win32";
         this.statusItem = vscode.window.createStatusBarItem("codexTaskCompanion.floatingWindow", vscode.StatusBarAlignment.Right, 100);
-        this.statusItem.name = "Notifyer 桌面悬浮窗";
-        this.statusItem.command = "codexTaskCompanion.toggleFloatingWindow";
-        this.updateStatusBar();
+        this.statusItem.name = "Notifyer";
+        this.statusItem.command = "codexTaskCompanion.toggleMonitoring";
         this.statusItem.show();
-        this.statusTimer = setInterval(() => this.updateStatusBar(), 500);
-        this.restore();
-        this.configure();
-        this.timer = setInterval(() => this.tick(), 2000);
-        this.viewMonitor = new sessionViewMonitor_1.SessionViewMonitor(context, () => this.enabled && !this.disposed ? [...this.sessions.values()] : [], (result) => this.safe(() => {
-            if (!this.enabled || this.disposed || !(0, sessionSelection_1.isPendingResult)(this.sessions.get(result.key), result))
+        const toggle = () => this.isVisible() ? this.stop() : this.open();
+        context.subscriptions.push(vscode.commands.registerCommand("codexTaskCompanion.startMonitoring", () => this.open()), vscode.commands.registerCommand("codexTaskCompanion.stopMonitoring", () => this.stop()), vscode.commands.registerCommand("codexTaskCompanion.toggleMonitoring", toggle));
+        if (!windows) {
+            this.updateStatusBar();
+            return;
+        }
+        this.enabled = this.panelEnabled();
+        // Keep only a local event subscription while paused. Never poll a remote
+        // workspace, open provider databases or launch the helper until requested.
+        fs.mkdirSync(this.root, { recursive: true });
+        this.controlWatcher = fs.watch(this.root, { persistent: false }, (_, name) => {
+            if (!name || name === "control.json" || name === "panel-heartbeat.json")
+                this.syncPanel();
+        });
+        this.controlWatcher.on("error", (error) => { this.setMonitoring(false); this.report(error); });
+        context.subscriptions.push(vscode.commands.registerCommand("codexTaskCompanion.showFloatingWindow", () => this.open()), vscode.commands.registerCommand("codexTaskCompanion.hideFloatingWindow", () => this.stop()), vscode.commands.registerCommand("codexTaskCompanion.toggleFloatingWindow", toggle), vscode.workspace.onDidChangeConfiguration((event) => {
+            if (event.affectsConfiguration("codexTaskCompanion.floatingWindow.enabled")) {
+                this.enabled = this.panelEnabled();
+                if (!this.enabled)
+                    this.stop();
+            }
+            if (!this.active)
                 return;
-            const file = path.join(this.root, "read", `${result.acknowledgement}.json`);
-            if (fs.existsSync(file))
-                return;
-            (0, floatingState_1.atomicWriteJson)(file, { at: Date.now(), source: "session-selected" });
-            this.publishModel();
-        }));
-        context.subscriptions.push(vscode.commands.registerCommand("codexTaskCompanion.showFloatingWindow", () => this.open()), vscode.commands.registerCommand("codexTaskCompanion.hideFloatingWindow", () => this.command("hide")), vscode.commands.registerCommand("codexTaskCompanion.toggleFloatingWindow", () => {
-            if (this.isVisible())
-                this.command("hide");
-            else
-                return this.open();
-        }), vscode.workspace.onDidChangeConfiguration((event) => {
-            if (event.affectsConfiguration("codexTaskCompanion.floatingWindow"))
-                this.configure();
             for (const provider of ["codex", "claude"]) {
                 if (event.affectsConfiguration(`codexTaskCompanion.${provider}.enabled`)
                     && !vscode.workspace.getConfiguration(`codexTaskCompanion.${provider}`).get("enabled", true)) {
@@ -108,9 +112,63 @@ class FloatingPanel {
                 }
             }
         }));
+        this.syncPanel();
+    }
+    get monitoring() { return this.active; }
+    panelEnabled() {
+        return vscode.workspace.getConfiguration("codexTaskCompanion.floatingWindow").get("enabled", true);
+    }
+    syncPanel() {
+        if (this.disposed)
+            return;
+        const request = this.visibilityRequest();
+        const heartbeat = this.heartbeat();
+        // A saved show request alone must never authorize a new scan.
+        this.setMonitoring(this.enabled && request?.type === "show" && (0, floatingState_1.isPanelHealthy)(heartbeat)
+            && heartbeat?.visible === true && heartbeat.controlId === request.id);
+        this.updateStatusBar();
+    }
+    setMonitoring(active) {
+        if (this.active === active)
+            return;
+        this.active = active;
+        this.onMonitoringChanged(active);
+        if (process.platform !== "win32")
+            return;
+        if (!active) {
+            this.focusGeneration++;
+            if (this.timer)
+                clearInterval(this.timer);
+            if (this.publishTimer)
+                clearTimeout(this.publishTimer);
+            this.timer = this.publishTimer = undefined;
+            for (const timer of this.questionTimers)
+                clearTimeout(timer);
+            this.questionTimers.clear();
+            this.viewMonitor?.dispose();
+            this.viewMonitor = undefined;
+            for (const session of this.sessions.values()) {
+                if (session.status === "running")
+                    session.status = "unknown";
+            }
+            this.safe(() => this.publish(true));
+            return;
+        }
+        this.restore();
+        this.viewMonitor = new sessionViewMonitor_1.SessionViewMonitor(this.context, () => this.active && !this.disposed ? [...this.sessions.values()] : [], (result) => this.safe(() => {
+            if (!this.active || this.disposed || !(0, sessionSelection_1.isPendingResult)(this.sessions.get(result.key), result))
+                return;
+            const file = path.join(this.root, "read", `${result.acknowledgement}.json`);
+            if (fs.existsSync(file))
+                return;
+            (0, floatingState_1.atomicWriteJson)(file, { at: Date.now(), source: "session-selected" });
+            this.publishModel();
+        }));
+        this.safe(() => this.publish());
+        this.timer = setInterval(() => this.tick(), 2000);
     }
     accept = (activity, remove = false) => {
-        if (process.platform !== "win32" || !this.enabled || this.disposed)
+        if (process.platform !== "win32" || !this.active || this.disposed)
             return;
         if (remove)
             this.sessions.delete(activity.key);
@@ -126,9 +184,10 @@ class FloatingPanel {
                 const newIds = activity.attention.requestIds.filter((id) => !previous?.attention?.requestIds.includes(id));
                 // Allow immediately rejected/cancelled requests to settle before showing
                 // an OS notification; the floating card follows the latest state too.
-                setTimeout(() => {
+                const timer = setTimeout(() => {
+                    this.questionTimers.delete(timer);
                     const latest = this.sessions.get(activity.key);
-                    if (this.disposed || !latest?.attention || !newIds.some((id) => latest.attention.requestIds.includes(id)))
+                    if (!this.active || this.disposed || !latest?.attention || !newIds.some((id) => latest.attention.requestIds.includes(id)))
                         return;
                     void (0, notify_1.notifyDesktop)(`有新问题 · ${vscode.workspace.name ?? "Notifyer"}`, latest.attention.message, "info", latest.provider, {
                         workspacePath: latest.cwd,
@@ -140,6 +199,7 @@ class FloatingPanel {
                         },
                     }).catch((error) => this.report(error));
                 }, 200);
+                this.questionTimers.add(timer);
             }
         }
         if (!this.publishTimer)
@@ -154,7 +214,7 @@ class FloatingPanel {
             panelError = fs.readFileSync(path.join(this.root, "panel-error.log"), "utf8");
         }
         catch { }
-        return { supported: process.platform === "win32", enabled: this.enabled, extensionVersion: this.context.extension.packageJSON.version, root: this.root,
+        return { supported: process.platform === "win32", enabled: this.enabled, monitoring: this.active, extensionVersion: this.context.extension.packageJSON.version, root: this.root,
             windowId: this.windowId, sessionCount: this.sessions.size, lastError: this.lastError, panelError,
             helper: this.heartbeat(), helperHealthy: (0, floatingState_1.isPanelHealthy)(this.heartbeat()), lastLaunchAt: this.lastLaunchAt,
             launchAttempts: this.launchAttempts, lastExit: this.lastExit, existingHelperDetected: this.existingHelperDetected,
@@ -162,32 +222,10 @@ class FloatingPanel {
     }
     dispose() {
         this.disposed = true;
-        if (this.timer)
-            clearInterval(this.timer);
-        if (this.statusTimer)
-            clearInterval(this.statusTimer);
-        if (this.publishTimer)
-            clearTimeout(this.publishTimer);
-        this.viewMonitor?.dispose();
-        if (process.platform === "win32")
-            this.safe(() => this.publish(true));
-        this.output.dispose();
+        this.controlWatcher?.close();
+        this.setMonitoring(false);
         this.statusItem?.dispose();
-    }
-    configure() {
-        const wasEnabled = this.enabled;
-        this.enabled = vscode.workspace.getConfiguration("codexTaskCompanion.floatingWindow").get("enabled", true);
-        // A transient snapshot replacement error must not skip the UI launch.
-        this.safe(() => this.publish(!this.enabled));
-        if (this.enabled && !wasEnabled)
-            this.safe(() => {
-                // Collect status in the background. A newly opened VS Code window must
-                // neither show a hidden panel nor hide one the user already opened.
-                if (!(0, floatingState_1.isPanelHealthy)(this.heartbeat()))
-                    this.launch();
-            });
-        if (!this.enabled && wasEnabled)
-            this.safe(() => { this.command("hide"); });
+        this.output.dispose();
     }
     snapshots() {
         const folder = path.join(this.root, "windows");
@@ -245,16 +283,10 @@ class FloatingPanel {
         });
     }
     tick() {
-        if (!this.enabled || this.disposed)
+        this.syncPanel();
+        if (!this.active || this.disposed)
             return;
         this.safe(() => this.publish());
-        this.safe(() => {
-            if ((0, floatingState_1.isPanelHealthy)(this.heartbeat()))
-                this.launchAttempts = 0;
-            else if (Date.now() - this.lastLaunchAt >= Math.min(120_000, 15_000 * 2 ** Math.min(this.launchAttempts, 3))) {
-                this.launch();
-            }
-        });
         const commands = path.join(this.root, "commands", this.windowId);
         if (!fs.existsSync(commands))
             return;
@@ -315,31 +347,39 @@ class FloatingPanel {
         this.updateStatusBar();
         return request;
     }
+    stop() {
+        this.setMonitoring(false);
+        if (process.platform === "win32")
+            this.command("hide");
+        else
+            this.updateStatusBar();
+    }
     async open() {
-        let request = this.command("show");
+        if (process.platform !== "win32") {
+            this.setMonitoring(true);
+            this.updateStatusBar();
+            return;
+        }
         if (!this.enabled) {
             await vscode.workspace.getConfiguration("codexTaskCompanion.floatingWindow")
                 .update("enabled", true, vscode.ConfigurationTarget.Global);
-            this.enabled = true;
-            if (this.visibilityRequest()?.type === "hide")
-                return;
-            // Enabling collection can start a hidden helper while this request is
-            // in flight. Issue a fresh request so startup cannot consume this click.
-            request = this.command("show");
+            this.enabled = this.panelEnabled();
         }
-        if (this.visibilityRequest()?.type === "hide")
+        if (this.disposed || !this.enabled || this.active)
             return;
-        this.safe(() => this.publish());
+        const request = this.command("show");
         if (!(0, floatingState_1.isPanelHealthy)(this.heartbeat()))
-            this.launch(false);
+            this.launch();
         const deadline = Date.now() + 10_000;
         while (!this.disposed && Date.now() < deadline && !(0, floatingState_1.isPanelHealthy)(this.heartbeat()) && !this.existingHelperDetected) {
             if (this.visibilityRequest()?.type === "hide")
                 return;
             await new Promise((resolve) => setTimeout(resolve, 250));
         }
+        this.syncPanel();
         if (!this.disposed && !(0, floatingState_1.isPanelHealthy)(this.heartbeat()) && !this.existingHelperDetected
             && this.visibilityRequest()?.id === request.id) {
+            this.stop();
             const selected = await vscode.window.showWarningMessage("Notifyer 悬浮窗尚未启动，请查看诊断中的 floatingWindow 和启动日志。", "查看诊断");
             if (selected)
                 await vscode.commands.executeCommand("codexTaskCompanion.showDiagnostics");
@@ -354,14 +394,14 @@ class FloatingPanel {
         }
     }
     isVisible() {
-        return (0, floatingState_1.panelVisibility)(this.heartbeat(), this.visibilityRequest());
+        return process.platform === "win32" ? this.enabled && (0, floatingState_1.panelVisibility)(this.heartbeat(), this.visibilityRequest()) : this.active;
     }
     updateStatusBar() {
         if (!this.statusItem || this.disposed)
             return;
         const visible = this.isVisible();
         this.statusItem.text = `${visible ? "$(eye)" : "$(eye-closed)"} Notifyer`;
-        this.statusItem.tooltip = visible ? "Notifyer：点击隐藏桌面悬浮窗" : "Notifyer：点击显示桌面悬浮窗";
+        this.statusItem.tooltip = visible ? "Notifyer：点击停止监控" : "Notifyer：点击开始监控";
         this.statusItem.accessibilityInformation = { label: this.statusItem.tooltip, role: "button" };
     }
     heartbeat() {
@@ -372,16 +412,15 @@ class FloatingPanel {
             return undefined;
         }
     }
-    launch(startHidden = true) {
+    launch() {
         this.lastLaunchAt = Date.now();
         this.launchAttempts += 1;
         this.existingHelperDetected = false;
         const executable = path.join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
         this.output.appendLine(`${new Date().toISOString()} Starting floating window (attempt ${this.launchAttempts})`);
-        const visibilityArgs = startHidden ? ["-StartHidden", "-InitialControlId", this.visibilityRequest()?.id || "none"] : [];
         const child = (0, node_child_process_1.spawn)(executable, ["-NoProfile", "-STA", "-WindowStyle", "Hidden",
             "-ExecutionPolicy", "Bypass", "-File", path.join(this.context.extensionPath, "resources", "floating-panel.ps1"),
-            "-StateRoot", this.root, "-InstanceKey", (0, floatingState_1.digest)(this.root).slice(0, 24), ...visibilityArgs], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+            "-StateRoot", this.root, "-InstanceKey", (0, floatingState_1.digest)(this.root).slice(0, 24)], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
         child.stdout?.setEncoding("utf8");
         child.stderr?.setEncoding("utf8");
         child.stdout?.on("data", (value) => {

@@ -27,23 +27,26 @@ Notifyer 提供 Codex、Claude Code 主任务与 Terminal 命令完成通知，�
 | Codex / Claude Code | 主任务完成提醒，过滤子 Agent。 |
 | 终端命令 | 成功、失败提醒；默认仅 Python，可配置监听其他命令及忽略列表。 |
 | 通知方式 | 桌面通知、VS Code 通知或两者；支持仅窗口失焦时提醒，桌面发送失败时回退到 VS Code。 |
-| Windows 桌面悬浮窗 | 同一 VS Code 用户配置下，跨窗口汇总运行中与待查看会话；点击 VS Code 底部右侧的 Notifyer 图标显示／隐藏。 |
+| Windows 桌面悬浮窗 | 同一 VS Code 用户配置下，跨窗口汇总运行中与待查看会话；点击 VS Code 右下角 Notifyer 开始或停止监控。 |
 | 查看流程 | 直接在 VS Code 内选中已完成对话，或点击卡片打开对应会话，确认身份后自动移除该项；仅切回窗口或选中其他对话不清除。也可手动标记，查看状态重启后保留。 |
 | 外观与操作 | 太阳／月亮图标切换昼夜配色，默认夜晚；项目名在卡片首行加粗，运行中蓝色、待查看黄色；底部提供方／状态为灰色，比正文小 2 号。桌面通知默认关闭；缩放、置顶、拖动、折叠和隐藏偏好会保存。 |
 | 本地与远程项目 | 本机 UI 监听可访问的本地、WSL、Remote SSH 和容器会话；悬浮窗显示在本机 Windows 桌面。 |
-| 稳定性与诊断 | 历史扫描静默、多窗口完成通知去重、悬浮窗进程恢复、通知测试与诊断命令。 |
+| 稳定性与诊断 | 历史扫描静默、多窗口完成通知去重、共享开关状态同步、通知测试与诊断命令。 |
 
 ## 开始使用
 
 1. 从 [VS Code 插件市场](https://marketplace.visualstudio.com/items?itemName=pengsen.codex-task-companion) 安装或更新 **Notifyer**。使用远程项目时，在本地 VS Code UI 侧启用；需要监控的各窗口都应在同一用户配置下启用此版本。
-2. 更新后，在各个已打开的 VS Code 窗口执行 **Developer: Reload Window**，然后启动 Codex / Claude Code 对话，或在集成终端运行 Python 命令。
-3. Windows 悬浮窗启动时默认隐藏并继续后台采集，点击 **VS Code 底部右侧状态栏的 Notifyer 图标**即可显示／隐藏，无需打开命令面板。点击太阳／月亮图标切换配色；桌面通知默认关闭，需要时点击“桌面通知 关”开启，或运行 **Notifyer: Toggle Desktop Notifications**（所有平台可用）。点击会话卡片打开对应对话，确认选中后自动标记已查看；无法确认时保留提醒，也可手动标记。
+2. 更新后，在每个已打开的 VS Code 窗口执行 **Developer: Reload Window**。旧版窗口在重载前仍会按旧逻辑扫描。
+3. **点击右下角 Notifyer 开始监控**。Windows 上，同一 VS Code 配置下的窗口共用一个开关，新开的窗口会跟随已打开的悬浮窗。再次点击 Notifyer 或点击悬浮窗 **×**，所有这些窗口一起停止会话扫描、已读同步和终端提醒。其他平台使用当前窗口的状态栏开关。
+4. 桌面通知默认关闭。需要弹窗时，点击“桌面通知 关”或运行 **Notifyer: Toggle Desktop Notifications**。只关闭桌面通知时，悬浮窗仍会更新。
 
 | 命令面板操作 | 用途 |
 | --- | --- |
-| `Notifyer: Toggle Floating Window` | 显示／隐藏 Windows 悬浮窗，与状态栏 Notifyer 图标执行相同操作。 |
+| `Notifyer: Start Session Monitoring` | 开始监控，Windows 上同时打开共享悬浮窗。 |
+| `Notifyer: Stop Session Monitoring` | 停止会话监控和终端提醒。 |
+| `Notifyer: Toggle Floating Window` | 切换 Windows 共享悬浮窗和监控状态。 |
 | `Notifyer: Show Floating Window` | 打开或恢复 Windows 共享悬浮窗。 |
-| `Notifyer: Hide Floating Window` | 隐藏悬浮窗。 |
+| `Notifyer: Hide Floating Window` | 关闭悬浮窗并停止监控。 |
 | `Notifyer: Toggle Desktop Notifications` | 开启或关闭桌面通知，所有平台可用；默认关闭，手动选择会保存。 |
 | `Notifyer: Test Desktop Notification` | 测试当前通知链路，桌面通知开关也对该测试生效。 |
 | `Notifyer: Show Diagnostics` | 查看会话监听、通知发送和悬浮窗进程状态。 |
@@ -63,6 +66,10 @@ Notifyer 提供 Codex、Claude Code 主任务与 Terminal 命令完成通知，�
 支持监听 Codex、Claude Code 等 AI Agent 的主任务状态。当任务完成时，插件会自动发送桌面通知；子 Agent 和后台过程不会频繁打扰你，让通知真正有价值。
 
 在 WSL、Remote SSH 和容器窗口中，Codex 监听默认会同时覆盖当前连接环境与本地 UI 环境。因此，同一个 VS Code 窗口既能识别远程 Codex，也能识别本地 Codex Desktop 写入的任务。只有希望仅监听一个指定目录时，才需要设置 `codexTaskCompanion.codex.sessionsRoot`。
+
+运行 **Notifyer: Open Settings**，搜索 **Session Lookback Days**。分别设置 `codexTaskCompanion.claude.sessionLookbackDays` 和 `codexTaskCompanion.codex.sessionLookbackDays`。默认最近一天（滚动 24 小时），也可选一周（7 天）、一个月（30 天）或全部（0）。已有的显式设置优先。
+
+停止时只保留入口和本机开关监听。已经发出的读取请求可能完成，返回的内容会被丢弃。开启后先检查目录和修改时间，跳过范围外的文件。首次扫描按记录时间忽略过期消息，保留会话标识等必要信息。默认不补发历史通知。支持文件事件时，平时只检查发生变化的日志，每分钟复查目录以免漏掉事件。本地日志追加时只读取新增部分及未完行。VS Code 远端文件接口仍会整份传输入选且变化的日志，同一远端的多个窗口会分别读取。使用 **Notifyer: Show Diagnostics** 查看 `monitoring`、各提供方的 `running`、`pollCount` 和本次监控的 `bytesRead`。
 
 支持 `/data/home/user` 等挂载目录中的远程主目录。Codex 按日志最近修改时间发现会话，因此继续旧对话时，即使日志还放在最初创建时的日期目录中，也可以正常识别。非活跃历史不下载，恢复对话不会补发旧完成提醒。Codex 后台服务可能在一轮完成后继续驻留；“运行中”依据实际会话活动判断，不能仅凭进程存在判断。
 
@@ -98,7 +105,7 @@ Claude 等待后台 Agent 或命令时也可能结束一轮中间回复。Notify
 
 ![Windows 悬浮窗白天配色](image/floating-panel-preview.png)
 
-Windows 上的共享悬浮窗默认隐藏启动，点击 VS Code 底部右侧 Notifyer 图标后显示，无需另外安装桌面运行时。隐藏期间继续后台采集；新开其他 VS Code 窗口会保留已手动打开的小窗。每个 VS Code 窗口都需要安装并启用此版本的 Notifyer，使用相同的 VS Code 用户配置；Remote SSH、WSL 或容器窗口仍由本机 UI 扩展采集当前可访问的会话。界面每约 2 秒更新，显示每个对话最新一轮的状态：
+Windows 上的共享悬浮窗只在手动开始监控后启动，无需另外安装桌面运行时。每个 VS Code 窗口都需要安装并启用此版本的 Notifyer，使用相同的 VS Code 用户配置；Remote SSH、WSL 或容器窗口仍由本机 UI 扩展采集当前可访问的会话。界面每约 2 秒更新，显示每个对话最新一轮的状态：
 
 - **运行中**：前方显示持续转圈的图标；本轮运行超过 500 分钟后隐藏，同时不计入运行中数量。
 - **待查看 / 出错 · 待查看**：前方显示蓝点；点击卡片打开指定对话并确认选中后，该结果自动移除，也可手动点击 **✓**（标记已查看）。只返回窗口不会清除待查看；已查看标记在各窗口之间共享，重启后保留。
@@ -107,15 +114,15 @@ Windows 上的共享悬浮窗默认隐藏启动，点击 VS Code 底部右侧 No
 
 默认窗口约容纳 3 张紧凑卡片，可自由调整大小，更多会话滚动查看。会话标题仅一行，超出以省略号显示，悬停可查看保存的标题片段；删除常驻连接说明、跳转说明和重复的 SSH 环境标签。界面保留运行中、待查看及存在待回答问题的会话。500 分钟按当前这一轮的开始时间计算；隐藏后如果收到完成结果，仍会进入待查看，新一轮对话则重新计时。“标记已查看”会立即移除该项；首次扫描的历史完成记录不显示。窗口关闭、扩展断连、任务中止，或运行中超过默认 30 分钟没有新日志的会话会转为待确认，并从运行列表隐藏；长时间工具执行和等待审批也可能暂时没有日志，不代表失败。
 
-拖动顶部移动小窗，太阳／月亮图标切换配色（默认夜晚；白天正文仍为纯黑，项目名按状态着色，底部状态为灰色），“桌面通知 开 / 关”切换所有窗口的桌面提醒（默认关闭），“置顶”切换始终置顶，“− / +”折叠或展开，“×”隐藏。主题、桌面通知开关、位置、置顶及折叠状态会保存；以前手动开启的桌面通知选择会保留。关闭桌面通知仍会继续采集状态并保留待查看结果；若原来配置了 VS Code 内通知，该通道继续生效。隐藏后点击 **VS Code 底部右侧状态栏的 Notifyer 图标**即可重新显示，再点一次隐藏；图标和提示会随真实显隐状态更新，多个窗口之间共享状态。命令面板中的 **Notifyer: Show Floating Window** 与 **Notifyer: Hide Floating Window** 仍可使用。
+拖动顶部移动小窗，太阳／月亮图标切换配色（默认夜晚；白天正文仍为纯黑，项目名按状态着色，底部状态为灰色），“桌面通知 开 / 关”切换所有窗口的桌面提醒（默认关闭），“置顶”切换始终置顶，“− / +”折叠或展开，“×”停止监控并关闭小窗。主题、桌面通知开关、位置、置顶及折叠状态会保存；以前手动开启的桌面通知选择会保留。关闭桌面通知仍会继续采集状态并保留待查看结果；若原来配置了 VS Code 内通知，该通道继续生效。关闭后点击 **VS Code 底部右侧状态栏的 Notifyer 图标**即可重新开始，再点一次停止；图标和提示会随真实显隐状态更新，多个窗口之间共享状态。命令面板中的 **Notifyer: Show Floating Window** 与 **Notifyer: Hide Floating Window** 仍可使用。
 
 单击整张会话卡片会返回匹配的 VS Code 窗口，并按会话 ID 打开对应的 Codex／Claude 对话，也可以用 Tab 聚焦后按 Enter 或空格。Codex 会在原有侧边栏聊天界面切换会话，不再新开编辑区标签。确认选中对应对话后，只移除该完成轮次的待查看卡片；仅切换到同一窗口或其他对话不会批量清除。跳转失败、插件不支持指定会话、来源环境不匹配或无法确认选中时，保留待查看，可继续使用勾选按钮手动标记。直接在 VS Code 内选中对应的已完成 Codex／Claude 标签页，也会同步移除该项。Codex 侧边栏通过提供方按会话记录的未读变已读来同步，同时核对已观察到的完成轮次及状态。Claude 编辑器使用保存的会话 ID 与当前标签布局交叉验证，并同步提供方按会话记录的已读变化，覆盖原本已激活的标签页和侧边栏。只返回窗口或选中其他对话不会批量清除；布局、状态或会话身份无法确认时，保留提醒和手动勾选按钮。跳转或验证期间出现的新轮次／新结果仍保留提醒。选择同步仅读取当前 VS Code 的会话身份和提供方已读状态，不修改它们的存储或原始日志。较旧 VS Code 缺少内置只读 SQLite 时，Claude 无法验证的布局继续保留手动标记。同一个项目被多个窗口打开时，会弹出匹配窗口的选择列表；会话日志通常只能关联到项目，不能证明对话属于其中哪个窗口。来源工作目录未知的会话不纳入总览，子 Agent 不显示。点击“标记已查看”不会触发窗口跳转。
 
-设置 `codexTaskCompanion.floatingWindow.enabled` 为 `false` 可以关闭采集和悬浮窗；`codexTaskCompanion.floatingWindow.quietAfterMinutes` 可调整无新日志的判断时间。关闭浮窗不影响原有通知。状态及对话标题片段只保存在本机扩展存储内，不额外发送到外部服务。浮窗当前仅汇总 Codex / Claude 对话，终端仍使用原有完成通知。
+设置 `codexTaskCompanion.floatingWindow.enabled` 为 `false` 可以关闭采集和悬浮窗；`codexTaskCompanion.floatingWindow.quietAfterMinutes` 可调整无新日志的判断时间。关闭浮窗会一起暂停各项自动提醒。状态及对话标题片段只保存在本机扩展存储内，不额外发送到外部服务。浮窗当前仅汇总 Codex / Claude 对话，终端只在监控开启时发送完成通知。
 
 开发验证：`npm run test:unit`；Windows 原生界面与按钮验证：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-floating-panel.ps1`，生成使用示例数据的界面截图，不会打开桌面窗口。
 
-如果安装后只有通知而没有小窗，点击连接服务器的 VS Code 窗口底部右侧 **Notifyer 图标**，或运行 **Notifyer: Show Floating Window**；小窗显示在本机 Windows 桌面上。升级后若没有状态栏入口，请先执行一次 **Developer: Reload Window**。0.4.1 起会检测小窗进程心跳并自动恢复意外退出的进程。仍未出现时，运行 **Notifyer: Show Diagnostics** 查看 `floatingWindow.helperHealthy`、`lastError`、`panelError` 与 `lastExit`，以及“输出 → Notifyer Floating Window”中的启动日志。
+如需打开小窗，点击连接服务器的 VS Code 窗口底部右侧 **Notifyer 图标**，或运行 **Notifyer: Show Floating Window**；小窗显示在本机 Windows 桌面上。升级后若没有状态栏入口，请先执行一次 **Developer: Reload Window**。小窗异常退出后，监控会停止，再次点击 Notifyer 即可启动。仍未出现时，运行 **Notifyer: Show Diagnostics** 查看 `floatingWindow.helperHealthy`、`lastError`、`panelError` 与 `lastExit`，以及“输出 → Notifyer Floating Window”中的启动日志。
 
 # 如果出现问题：
 
@@ -134,6 +141,11 @@ Windows 上的共享悬浮窗默认隐藏启动，点击 VS Code 底部右侧 No
 Agent Center：[marketplace.visualstudio.com/items?itemName=pengsen.codex-claude-agent-status](https://marketplace.visualstudio.com/items?itemName=pengsen.codex-claude-agent-status)
 
 # 更新日志：
+
+## 2026年12月26日（0.4.30）
+
+1. 改为手动开启监控。Windows 共享悬浮窗关闭后，同一配置下的所有窗口停止会话扫描和自动提醒。
+2. Claude 和 Codex 默认只看最近 24 小时，可分别改成 7 天、30 天或全部。减少重复目录扫描，修复续聊旧 Claude 会话时可能补发旧提醒的问题。
 
 ## 2026年11月8日（0.4.29）：
 

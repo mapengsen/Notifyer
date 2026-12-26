@@ -2,7 +2,7 @@
   "name": "codex-task-companion",
   "displayName": "Notifyer",
   "description": "Desktop notifications and a Windows floating session monitor for Codex, Claude and VS Code terminal tasks.",
-  "version": "0.4.29",
+  "version": "0.4.30",
   "publisher": "pengsen",
   "license": "MIT",
   "icon": "resources/images/vscode-plugin.png",
@@ -40,6 +40,14 @@
   ],
   "contributes": {
     "commands": [
+      {
+        "command": "codexTaskCompanion.startMonitoring",
+        "title": "Notifyer: Start Session Monitoring"
+      },
+      {
+        "command": "codexTaskCompanion.stopMonitoring",
+        "title": "Notifyer: Stop Session Monitoring"
+      },
       {
         "command": "codexTaskCompanion.toggleFloatingWindow",
         "title": "Notifyer: Toggle Floating Window",
@@ -79,7 +87,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "在后台采集同一 VS Code 用户配置下各窗口的 Codex / Claude 状态。Windows 桌面悬浮窗默认隐藏，点击状态栏 Notifyer 图标显示。关闭此设置后停止悬浮窗状态采集；原有通知不受影响。"
+          "description": "允许使用 Windows 共享悬浮窗。点击状态栏 Notifyer 开始监控，关闭悬浮窗或此设置会停止同一配置下所有窗口的会话扫描和终端提醒。"
         },
         "codexTaskCompanion.floatingWindow.quietAfterMinutes": {
           "type": "number",
@@ -126,10 +134,10 @@
         },
         "codexTaskCompanion.codex.sessionLookbackDays": {
           "type": "number",
-          "default": 7,
-          "minimum": 1,
-          "maximum": 14,
-          "description": "按最近修改时间扫描多少天内活跃的 Codex 会话文件；继续旧对话时不受其原始日期目录限制。"
+          "default": 1,
+          "enum": [1, 7, 30, 0],
+          "enumItemLabels": ["最近一天（24 小时）", "最近一周（7 天）", "最近一个月（30 天）", "全部"],
+          "description": "开启监控后，按最后修改时间筛选 Codex 会话日志。0 表示全部。远端入选日志有变化时会整份传输。"
         },
         "codexTaskCompanion.codex.notifyInitialScan": {
           "type": "boolean",
@@ -154,10 +162,10 @@
         },
         "codexTaskCompanion.claude.sessionLookbackDays": {
           "type": "number",
-          "default": 7,
-          "minimum": 1,
-          "maximum": 30,
-          "description": "扫描最近多少天有变化的 Claude 会话文件。"
+          "default": 1,
+          "enum": [1, 7, 30, 0],
+          "enumItemLabels": ["最近一天（24 小时）", "最近一周（7 天）", "最近一个月（30 天）", "全部"],
+          "description": "开启监控后，按最后修改时间筛选 Claude 会话日志。0 表示全部。远端入选日志有变化时会整份传输。"
         },
         "codexTaskCompanion.claude.notifyInitialScan": {
           "type": "boolean",

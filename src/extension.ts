@@ -1,23 +1,37 @@
 import * as vscode from "vscode";
 import { ClaudeSessionMonitor } from "./claudeSessionMonitor";
 import { CodexSessionMonitor } from "./sessionMonitor";
-import { getNotificationDiagnostics, initializeNotifications, notifyDesktop } from "./notify";
+import { getNotificationDiagnostics, initializeNotifications, notifyDesktop, watchNotificationWindow } from "./notify";
 import { TerminalMonitor } from "./terminalMonitor";
 import { FloatingPanel } from "./floatingPanel";
 
 export function activate(context: vscode.ExtensionContext): void {
   initializeNotifications(context);
-  const floatingPanel = new FloatingPanel(context);
-  const sessionMonitor = new CodexSessionMonitor(floatingPanel.accept);
-  const claudeSessionMonitor = new ClaudeSessionMonitor(floatingPanel.accept);
-  const terminalMonitor = new TerminalMonitor();
+  const sessionMonitor = new CodexSessionMonitor((...args) => floatingPanel.accept(...args));
+  const claudeSessionMonitor = new ClaudeSessionMonitor((...args) => floatingPanel.accept(...args));
+  let terminalMonitor: TerminalMonitor | undefined;
+  let notificationWindow: vscode.Disposable | undefined;
+  const floatingPanel: FloatingPanel = new FloatingPanel(context, (active) => {
+    if (active) {
+      notificationWindow = watchNotificationWindow(context);
+      terminalMonitor = new TerminalMonitor();
+      void sessionMonitor.start();
+      void claudeSessionMonitor.start();
+    } else {
+      sessionMonitor.stop();
+      claudeSessionMonitor.stop();
+      terminalMonitor?.dispose();
+      terminalMonitor = undefined;
+      notificationWindow?.dispose();
+      notificationWindow = undefined;
+    }
+  });
   const diagnostics = vscode.window.createOutputChannel("Notifyer");
 
   context.subscriptions.push(
     floatingPanel,
     sessionMonitor,
     claudeSessionMonitor,
-    terminalMonitor,
     diagnostics,
     vscode.commands.registerCommand("codexTaskCompanion.openSettings", () =>
       vscode.commands.executeCommand("workbench.action.openSettings", "codexTaskCompanion"),
@@ -31,7 +45,8 @@ export function activate(context: vscode.ExtensionContext): void {
       diagnostics.appendLine(JSON.stringify({
         session: sessionMonitor.getDiagnostics(),
         claudeSession: claudeSessionMonitor.getDiagnostics(),
-        terminal: terminalMonitor.getDiagnostics(),
+        monitoring: floatingPanel.monitoring,
+        terminal: terminalMonitor?.getDiagnostics() ?? { enabled: false },
         notifications: getNotificationDiagnostics(),
         floatingWindow: floatingPanel.getDiagnostics(),
         remoteName: vscode.env.remoteName ?? "",
@@ -39,27 +54,23 @@ export function activate(context: vscode.ExtensionContext): void {
       diagnostics.show(true);
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!floatingPanel.monitoring) return;
       if (event.affectsConfiguration("codexTaskCompanion.codex.sessionPollMs") ||
           event.affectsConfiguration("codexTaskCompanion.codex.sessionLookbackDays") ||
           event.affectsConfiguration("codexTaskCompanion.codex.sessionsRoot") ||
           event.affectsConfiguration("codexTaskCompanion.codex.enabled") ||
-          event.affectsConfiguration("codexTaskCompanion.codex.notifyInitialScan") ||
-          event.affectsConfiguration("codexTaskCompanion.floatingWindow.enabled")) {
-        void sessionMonitor.restart();
+          event.affectsConfiguration("codexTaskCompanion.codex.notifyInitialScan")) {
+        void sessionMonitor.start();
       }
       if (event.affectsConfiguration("codexTaskCompanion.claude.sessionPollMs") ||
           event.affectsConfiguration("codexTaskCompanion.claude.sessionLookbackDays") ||
           event.affectsConfiguration("codexTaskCompanion.claude.projectsRoot") ||
           event.affectsConfiguration("codexTaskCompanion.claude.enabled") ||
-          event.affectsConfiguration("codexTaskCompanion.claude.notifyInitialScan") ||
-          event.affectsConfiguration("codexTaskCompanion.floatingWindow.enabled")) {
-        void claudeSessionMonitor.restart();
+          event.affectsConfiguration("codexTaskCompanion.claude.notifyInitialScan")) {
+        void claudeSessionMonitor.start();
       }
     }),
   );
-
-  void sessionMonitor.start();
-  void claudeSessionMonitor.start();
 }
 
 export function deactivate(): void {

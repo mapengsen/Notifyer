@@ -4,6 +4,15 @@ All notable changes to Notifyer are documented in this file.
 
 Notifyer 的重要变更都会记录在此文件中。
 
+## 0.4.30 - 2026-12-26
+
+- Start monitoring from the status bar. Closing the shared Windows panel stops Codex and Claude scans, read-state sync and terminal reminders across the profile. Discard late reads and leave the helper stopped until explicitly reopened.
+- 点击右下角 Notifyer 开始监控。关闭共享悬浮窗后，同一配置下所有窗口停止 Codex 和 Claude 扫描、已读同步及终端提醒，丢弃迟到的读取结果，退出小窗进程。
+- Default both providers to the last 24 hours with 7-day, 30-day and all-history options. Use file events between discovery passes and read local appends incrementally. Changed remote files in range still transfer in full.
+- 默认只读取最近 24 小时活跃的日志，也可分别选择 7 天、30 天或全部。利用文件事件减少目录扫描，本地日志增量读取。范围内有变动的远端日志仍需整份传输。
+- Prevent old Claude completions from being replayed when a dormant conversation resumes.
+- 修复继续旧 Claude 会话时可能补发历史完成提醒的问题。
+
 ## 0.4.29 - 2026-11-08
 
 ### Changed / 调整

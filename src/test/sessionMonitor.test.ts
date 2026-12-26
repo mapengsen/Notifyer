@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import * as vm from "node:vm";
@@ -7,7 +8,7 @@ import test from "node:test";
 import { SessionActivity } from "../sessionActivity";
 
 /** Run the production monitor against a remote filesystem, without a live VS Code host. */
-function fixture(provider: "codex" | "claude" = "codex") {
+function fixture(provider: "codex" | "claude" = "codex", settings: Record<string, unknown> = {}, watch = false) {
   const home = "/data/home/mapengsen";
   const workspace = `${home}/opticaldna_pixel`;
   const root = `${home}/.${provider === "claude" ? "claude/projects" : "codex/sessions"}`;
@@ -19,6 +20,7 @@ function fixture(provider: "codex" | "claude" = "codex") {
     public toString() { return `${this.scheme}://${this.authority}${this.path}`; }
     public static joinPath(base: Uri, ...segments: string[]) { return base.with({ path: path.posix.join(base.path, ...segments) }); }
     public static file(value: string) { return new Uri(value, "file", ""); }
+    public get fsPath() { return this.path; }
   }
   const nodes = new Map<string, { type: number; text: string; mtime: number }>();
   const directory = (name: string): void => {
@@ -29,17 +31,40 @@ function fixture(provider: "codex" | "claude" = "codex") {
   directory(root);
   directory(workspace);
   const reads: string[] = [];
+  const metadata: string[] = [];
+  const watchers = new Set<(uri: Uri) => void>();
+  const timers = new Set<() => void>();
+  let beforeRead: (() => Promise<void>) | undefined;
   const activities: SessionActivity[] = [];
   const notifications: string[] = [];
-  const api = { Uri, FileType: { File: 1, Directory: 2 },
-    workspace: { workspaceFolders: [{ uri: new Uri(workspace) }], getConfiguration: () => ({ get: (_: string, fallback: unknown) => fallback }),
+  const api = { Uri, FileType: { File: 1, Directory: 2 }, RelativePattern: class {},
+    workspace: { workspaceFolders: [{ uri: settings.sessionsRoot ? Uri.file(workspace) : new Uri(workspace) }],
+      getConfiguration: () => ({ get: (key: string, fallback: unknown) => settings[key] ?? fallback }),
+      createFileSystemWatcher: () => {
+        if (!watch) throw new Error("No events");
+        let listener: (uri: Uri) => void;
+        return {
+          onDidCreate() {}, onDidDelete() {},
+          onDidChange(callback: (uri: Uri) => void) { listener = callback; watchers.add(callback); },
+          dispose() { watchers.delete(listener); },
+        };
+      },
       fs: {
         readDirectory: async (uri: Uri) => {
+          metadata.push(uri.path);
+          if (uri.scheme === "file" && uri.path === settings.sessionsRoot) {
+            return fs.readdirSync(uri.fsPath).map((name) => [name, 1]);
+          }
           if (uri.scheme !== "vscode-remote" || !nodes.has(uri.path)) throw new Error("Missing directory");
           return [...nodes].filter(([name]) => name !== uri.path && path.posix.dirname(name) === uri.path)
             .map(([name, node]) => [path.posix.basename(name), node.type]);
         },
         stat: async (uri: Uri) => {
+          metadata.push(uri.path);
+          if (uri.scheme === "file") {
+            const stat = fs.statSync(uri.fsPath);
+            return { type: 1, size: stat.size, mtime: stat.mtimeMs };
+          }
           const node = uri.scheme === "vscode-remote" && nodes.get(uri.path);
           if (!node) throw new Error("Missing file");
           return { type: node.type, size: Buffer.byteLength(node.text), mtime: node.mtime };
@@ -48,6 +73,7 @@ function fixture(provider: "codex" | "claude" = "codex") {
           const node = nodes.get(uri.path);
           assert.ok(node);
           reads.push(uri.path);
+          await beforeRead?.();
           return Buffer.from(node.text);
         },
       },
@@ -55,14 +81,19 @@ function fixture(provider: "codex" | "claude" = "codex") {
   };
   const file = path.resolve(__dirname, provider === "claude" ? "../claudeSessionMonitor.js" : "../sessionMonitor.js");
   const localRequire = createRequire(file);
-  const module = { exports: {} };
-  vm.runInNewContext(fs.readFileSync(file, "utf8"), { exports: module.exports, module, Buffer, console,
-    Date: { now: () => clock }, process: { env: {} }, setInterval: () => 1, clearInterval() {},
-    require: (name: string) => name === "vscode" ? api : name === "./notify" ? {
-      notifyDesktop: async (title: string) => { notifications.push(title); return { delivered: true, outcome: "delivered" }; },
-    } : localRequire(name),
-  });
-  const Monitor = (module.exports as any)[provider === "claude" ? "ClaudeSessionMonitor" : "CodexSessionMonitor"];
+  function load(filename: string): any {
+    const module = { exports: {} };
+    vm.runInNewContext(fs.readFileSync(filename, "utf8"), { exports: module.exports, module, Buffer, console,
+      Date: { now: () => clock, parse: Date.parse }, process: { env: {} },
+      setInterval: (callback: () => void) => { timers.add(callback); return callback; },
+      clearInterval: (callback: () => void) => timers.delete(callback),
+      require: (name: string) => name === "vscode" ? api : name === "./notify" ? {
+        notifyDesktop: async (title: string) => { notifications.push(title); return { delivered: true, outcome: "delivered" }; },
+      } : name === "./sessionLogs" ? load(localRequire.resolve(name)) : localRequire(name),
+    });
+    return module.exports;
+  }
+  const Monitor = load(file)[provider === "claude" ? "ClaudeSessionMonitor" : "CodexSessionMonitor"];
   const monitor = new Monitor((activity: SessionActivity) => activities.push(activity));
   const event = (type: string, turnId = "turn-old", extra = {}) => ({ type: "event_msg", timestamp: new Date(clock).toISOString(),
     payload: { type, turn_id: turnId, ...extra } });
@@ -75,9 +106,11 @@ function fixture(provider: "codex" | "claude" = "codex") {
     const node = nodes.get(name)!;
     node.text += records.map((record) => JSON.stringify(record)).join(newline) + newline;
     node.mtime = ++clock;
+    for (const notify of watchers) notify(new Uri(name));
   };
   return { root, home, authority, reads, activities, notifications, monitor, event, meta, write, append,
-    now: () => clock, tick: () => monitor.poll(true) };
+    metadata, watchers, timers, onRead: (fn: () => Promise<void>) => { beforeRead = fn; },
+    now: () => clock, advance: (ms: number) => { clock += ms; }, tick: () => monitor.poll(true) };
 }
 
 test("Codex monitor reconciles superseded historical questions and isolates live questions by conversation", async () => {
@@ -226,4 +259,157 @@ test("a shortened replacement log does not reuse an inactive file's historical b
     assert.equal(f.activities.at(-1)?.status, "running");
     assert.equal(f.notifications.length, 0);
   } finally { f.monitor.dispose(); }
+});
+
+const day = 86_400_000;
+
+test("local appends read just the delta, retaining partial UTF-8 until a newline arrives", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "notifyer-log-"));
+  const file = path.join(folder, "local.jsonl");
+  const local = fixture("codex", { sessionsRoot: folder });
+  const header = [local.meta(), local.event("task_started")].map((row) => JSON.stringify(row)).join("\n") + "\n";
+  const message = Buffer.from(JSON.stringify(local.event("user_message", "turn-old", { message: "中文问题" })) + "\r\n");
+  const part = message.indexOf("中") + 1;
+  try {
+    fs.writeFileSync(file, header);
+    await local.monitor.start();
+    assert.equal(local.monitor.getDiagnostics().bytesRead, Buffer.byteLength(header));
+    fs.appendFileSync(file, Uint8Array.from(message.subarray(0, part)));
+    await local.tick();
+    assert.equal(local.activities.length, 1);
+    assert.equal(local.monitor.getDiagnostics().bytesRead, Buffer.byteLength(header) + part);
+    fs.appendFileSync(file, Uint8Array.from(message.subarray(part)));
+    await local.tick();
+    assert.equal(local.activities.at(-1)?.title, "中文问题");
+    assert.equal(local.monitor.getDiagnostics().bytesRead, Buffer.byteLength(header) + part + message.length);
+  } finally {
+    local.monitor.dispose();
+    fs.unlinkSync(file);
+    fs.rmdirSync(folder);
+  }
+});
+
+for (const provider of ["codex", "claude"] as const) {
+  test(provider + " stays idle when disabled", async () => {
+    const f = fixture(provider, { enabled: false }, true);
+    await f.monitor.start();
+    await f.tick();
+    assert.equal(f.metadata.length, 0);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.watchers.size, 0);
+    assert.equal(f.monitor.getDiagnostics().running, false);
+  });
+
+  test(provider + " applies the selected rolling window before downloading logs", async () => {
+    const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../package.json"), "utf8"));
+    const setting = manifest.contributes.configuration.properties["codexTaskCompanion." + provider + ".sessionLookbackDays"];
+    assert.equal(setting.default, 1);
+    assert.deepEqual(setting.enum, [1, 7, 30, 0]);
+    for (const days of [undefined, 1, 7, 30, 0, -1, 2]) {
+      const f = fixture(provider, { sessionLookbackDays: days });
+      const ages = [0, day, day + 1, 2 * day, 7 * day, 7 * day + 1, 30 * day, 30 * day + 1, 365 * day];
+      const file = (age: number) => f.root + "/old-folder/" + age + ".jsonl";
+      for (const age of ages) f.write(file(age), [{}], f.now() - age);
+      try {
+        await f.monitor.start();
+        await f.tick();
+        const limit = days === 0 ? Infinity : days && days > 0 ? days : 1;
+        assert.deepEqual(f.reads.sort(), ages.filter((age) => age <= limit * day).map(file).sort());
+        assert.equal(f.notifications.length, 0);
+      } finally { f.monitor.dispose(); }
+    }
+  });
+
+  test(provider + " stops during a pending read without reviving a poller or touching more files", async () => {
+    const f = fixture(provider, {}, true);
+    for (const name of ["one", "two"]) f.write(f.root + "/" + name + ".jsonl", [f.meta(), f.event("task_started")]);
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    let reading!: () => void;
+    const started = new Promise<void>((resolve) => { reading = resolve; });
+    f.onRead(() => { reading(); return pending; });
+    await f.tick();
+    assert.equal(f.metadata.length, 0);
+    const scan = f.monitor.start();
+    await started;
+    f.monitor.stop();
+    const count = f.metadata.length;
+    resume();
+    await scan;
+    await f.tick();
+    assert.equal(f.metadata.length, count);
+    assert.equal(f.reads.length, 1);
+    assert.equal(f.activities.length, 0);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.watchers.size, 0);
+    assert.equal(f.monitor.getDiagnostics().running, false);
+    assert.equal(f.monitor.getDiagnostics().trackedFileCount, 0);
+  });
+
+  test(provider + " watches changes without repeatedly scanning directories and disposes subscriptions", async () => {
+    const f = fixture(provider, {}, true);
+    const file = f.root + "/active.jsonl";
+    f.write(file, [{}]);
+    await f.monitor.start();
+    assert.equal(f.watchers.size > 0, true);
+    f.metadata.length = 0;
+    await f.tick();
+    assert.equal(f.metadata.length, 0);
+    f.append(file, [{}]);
+    await f.tick();
+    assert.deepEqual(f.metadata, [file]);
+    assert.deepEqual(f.reads, [file, file]);
+    f.advance(61_000);
+    await f.tick();
+    assert.ok(f.metadata.includes(f.root));
+    f.monitor.stop();
+    f.metadata.length = 0;
+    f.append(file, [{}]);
+    await f.tick();
+    assert.deepEqual(f.metadata, []);
+    assert.equal(f.watchers.size, 0);
+    assert.equal(f.timers.size, 0);
+  });
+
+  test(provider + " skips expired events inside a recently changed log and all mode includes them", async () => {
+    for (const days of [1, 0]) {
+      const f = fixture(provider, { sessionLookbackDays: days, notifyInitialScan: true });
+      const old = new Date(f.now() - 3 * day).toISOString();
+      const rows = provider === "codex"
+        ? [f.meta(), { ...f.event("task_complete", "past"), timestamp: old }, f.event("task_complete", "recent")]
+        : ["past", "recent"].flatMap((uuid, index) => {
+          const timestamp = index === 0 ? old : new Date(f.now()).toISOString();
+          return [{ type: "user", uuid, timestamp, sessionId: "a", message: { content: "Task" } },
+            { type: "assistant", uuid: uuid + "-end", timestamp, sessionId: "a", message: { stop_reason: "end_turn" } }];
+        });
+      f.write(f.root + "/session.jsonl", rows);
+      await f.monitor.start();
+      assert.equal(f.notifications.length, days === 0 ? 2 : 1);
+      f.monitor.stop();
+    }
+  });
+}
+
+test("Claude cold resume and stop/start skip earlier completions, including work done while stopped", async () => {
+  const f = fixture("claude");
+  const file = f.root + "/old.jsonl";
+  const rows = (uuid: string) => [
+    { type: "user", uuid, sessionId: "old", message: { content: "之前的问题" } },
+    { type: "assistant", uuid: uuid + "-reply", sessionId: "old", message: { stop_reason: "end_turn" } },
+  ];
+  f.write(file, rows("cold"), f.now() - 2 * day, "\r\n");
+  await f.monitor.start();
+  assert.equal(f.reads.length, 0);
+  f.append(file, rows("new"), "\r\n");
+  await f.tick();
+  assert.equal(f.notifications.length, 1);
+  assert.ok(f.activities.every((a) => a.turnId === "new"));
+  f.monitor.stop();
+  f.append(file, rows("paused"));
+  await f.monitor.start();
+  assert.equal(f.notifications.length, 1);
+  f.append(file, rows("live"));
+  await f.tick();
+  assert.equal(f.notifications.length, 2);
+  f.monitor.dispose();
 });

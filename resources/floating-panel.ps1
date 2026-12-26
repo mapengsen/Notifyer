@@ -222,7 +222,7 @@ try {
   }
   function Write-Heartbeat {
     Write-Json (Join-Path $StateRoot 'panel-heartbeat.json') @{
-      pid = $PID; updatedAt = (Now-Ms); visible = $script:window.IsVisible; version = '0.4.29'; theme = $script:theme; fontSize = $script:fontSize; desktopEnabled = $script:desktopEnabled; controlId = $script:lastControl; left = $script:window.Left; top = $script:window.Top; width = $script:window.Width; height = $script:expandedHeight; runningCount = $script:runningCount; unreadCount = $script:unreadCount
+      pid = $PID; updatedAt = (Now-Ms); visible = $script:window.IsVisible; version = '0.4.30'; theme = $script:theme; fontSize = $script:fontSize; desktopEnabled = $script:desktopEnabled; controlId = $script:lastControl; left = $script:window.Left; top = $script:window.Top; width = $script:window.Width; height = $script:expandedHeight; runningCount = $script:runningCount; unreadCount = $script:unreadCount
     }
   }
   function Update-Chrome {
@@ -267,7 +267,7 @@ try {
   })
   $controls.PinButton.Add_Click({ $script:window.Topmost = -not $script:window.Topmost; Update-Chrome; Save-Preferences })
   $controls.CollapseButton.Add_Click({ $script:collapsed = -not $script:collapsed; Update-Chrome; Save-Preferences })
-  $controls.HideButton.Add_Click({ $script:window.Hide(); Write-Heartbeat; Save-Preferences })
+  $controls.HideButton.Add_Click({ $script:window.Close() })
   function Change-FontSize([int]$Delta) {
     $script:fontSize = [Math]::Max(10, [Math]::Min(24, $script:fontSize + $Delta))
     $script:lastModel = ''
@@ -859,7 +859,7 @@ try {
     Refresh-Panel
     Write-Heartbeat
     $health = Read-Json (Join-Path $StateRoot 'panel-heartbeat.json')
-    if ($health.pid -ne $PID -or $health.version -ne '0.4.29' -or $health.width -ne 280 -or $health.height -ne 440 -or $health.fontSize -ne 14) { throw 'Panel heartbeat geometry/font failed' }
+    if ($health.pid -ne $PID -or $health.version -ne '0.4.30' -or $health.width -ne 280 -or $health.height -ne 440 -or $health.fontSize -ne 14) { throw 'Panel heartbeat geometry/font failed' }
     if ($health.controlId -ne 'test-hide' -or $health.visible -or $script:requestedVisible) { throw 'Visibility acknowledgement failed' }
     # A reader must not block replacement of a snapshot on Windows.
     $probe = Join-Path $StateRoot 'shared-read-test.json'
@@ -895,6 +895,7 @@ try {
   $script:timer.Add_Tick({
     try {
       Refresh-Panel
+      if (-not $script:requestedVisible) { $script:window.Close(); return }
       Write-Heartbeat
       # No orphan helper after all VS Code extension hosts have stopped.
       if ((Now-Ms) - $script:lastLiveAt -gt 60000) { $script:window.Close() }
@@ -902,13 +903,23 @@ try {
       Set-PanelStatus '读取失败，重试中'
     }
   })
-  $script:window.Add_Closed({ $script:timer.Stop(); Save-Preferences; [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() })
+  $script:window.Add_Closed({
+    $script:timer.Stop()
+    try {
+      # The title-bar X and Alt+F4 must stop every window, just like the status bar.
+      $controlPath = Join-Path $StateRoot 'control.json'
+      $current = Read-Json $controlPath
+      if ($current.type -eq 'show' -and $current.id -eq $script:lastControl) {
+        Write-Json $controlPath @{ type = 'hide'; id = [guid]::NewGuid().ToString(); requestedAt = (Now-Ms) }
+      }
+      Save-Preferences
+    } finally { [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown() }
+  })
   $script:timer.Start()
   $script:rememberGeometry = $true
   if ($script:requestedVisible) { $script:window.Show() }
   Write-Heartbeat
   try { Save-Preferences } catch { Set-PanelStatus '设置保存失败' }
-  # Unlike ShowDialog, a dispatcher loop continues while the window is hidden.
   [Windows.Threading.Dispatcher]::Run()
 } catch {
   try { [IO.File]::WriteAllText((Join-Path $StateRoot 'panel-error.log'), ($_ | Out-String)) } catch {}

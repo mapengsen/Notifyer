@@ -54,8 +54,14 @@ function fixture(options = {}) {
     const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
     if (options.oldShow)
         write(control, { type: "show", id: "old-show", requestedAt: Date.now() - 3600000 });
-    if (options.visible !== undefined)
-        write(heartbeat, { pid: 42, version: "test", updatedAt: Date.now(), visible: options.visible });
+    if (options.visible !== undefined) {
+        write(control, { type: "show", id: "shared", requestedAt: Date.now() - 60000 });
+        write(heartbeat, { pid: 42, version: "test", updatedAt: Date.now(), visible: options.visible, controlId: "shared" });
+    }
+    const running = new Set();
+    const started = [];
+    const intervals = new Set();
+    const status = { command: "", tooltip: "", show() { }, dispose() { } };
     let enabled = options.enabled ?? true;
     const spawns = [];
     const callbacks = new Map();
@@ -63,22 +69,22 @@ function fixture(options = {}) {
     const disposable = { dispose() { } };
     const api = {
         StatusBarAlignment: { Right: 1 }, ConfigurationTarget: { Global: 1 }, env: {},
-        window: { createStatusBarItem: () => ({ show() { }, dispose() { } }),
+        window: { createStatusBarItem: () => status,
             createOutputChannel: () => ({ appendLine() { }, dispose() { } }), state: { focused: true } },
         workspace: { name: "Project", workspaceFolders: [{ uri: { scheme: "file", fsPath: "C:/project", toString: () => "file:///C:/project" } }],
             getConfiguration: (section) => ({
                 get: (name, fallback) => section === "codexTaskCompanion.floatingWindow" && name === "enabled" ? enabled : fallback,
-                update: async (_, value) => { enabled = value; changes.forEach((callback) => callback({ affectsConfiguration: (name) => name === "codexTaskCompanion.floatingWindow" })); },
+                update: async (_, value) => { enabled = value; changes.forEach((callback) => callback({ affectsConfiguration: (name) => name === "codexTaskCompanion.floatingWindow.enabled" })); },
             }), onDidChangeConfiguration: (callback) => { changes.push(callback); return disposable; } },
         commands: { registerCommand: (name, callback) => { callbacks.set(name, callback); return disposable; } },
     };
-    const context = { globalStorageUri: { fsPath: storage }, extensionPath: "C:/installed/Notifyer", extension: { packageJSON: { version: "0.4.26" } }, subscriptions: [] };
+    const context = { globalStorageUri: { fsPath: storage }, extensionPath: "C:/installed/Notifyer", extension: { packageJSON: { version: "0.4.30" } }, subscriptions: [] };
     const file = path.resolve(__dirname, "../floatingPanel.js");
     const localRequire = (0, node_module_1.createRequire)(file);
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(file, "utf8"), { module, exports: module.exports, console, Date,
-        process: { platform: "win32", pid: 42, env: { SystemRoot: "C:\\Windows" } },
-        setInterval: () => 1, clearInterval() { }, setTimeout: () => 1, clearTimeout() { },
+        process: { platform: options.platform ?? "win32", pid: 42, env: { SystemRoot: "C:\\Windows" } },
+        setInterval: (fn) => { intervals.add(fn); return fn; }, clearInterval: (fn) => intervals.delete(fn), setTimeout, clearTimeout,
         require: (name) => {
             if (name === "vscode")
                 return api;
@@ -86,7 +92,8 @@ function fixture(options = {}) {
                 return { areDesktopNotificationsEnabled: () => false, getNotificationDiagnostics: () => ({}) };
             if (name === "./sessionViewMonitor")
                 return { SessionViewMonitor: class {
-                        dispose() { }
+                        constructor() { running.add("view"); }
+                        dispose() { running.delete("view"); }
                         getDiagnostics() { return {}; }
                     } };
             if (name === "./sessionNavigator")
@@ -96,98 +103,149 @@ function fixture(options = {}) {
             if (name === "node:child_process")
                 return { spawn: (_, args) => {
                         spawns.push(args);
-                        write(heartbeat, { pid: 42, version: "test", updatedAt: Date.now(), visible: !args.includes("-StartHidden") });
+                        write(heartbeat, { pid: 42, version: "test", updatedAt: Date.now(), visible: !args.includes("-StartHidden"), controlId: JSON.parse(fs.readFileSync(control, "utf8")).id });
                         const stream = () => Object.assign(new node_events_1.EventEmitter(), { setEncoding() { } });
                         return Object.assign(new node_events_1.EventEmitter(), { stdout: stream(), stderr: stream(), unref() { } });
                     } };
             return localRequire(name);
         },
     });
-    const panel = new module.exports.FloatingPanel(context);
-    return { root, heartbeat, control, panel, spawns, command: (name) => callbacks.get(`codexTaskCompanion.${name}`)(),
+    function monitor(provider) {
+        return class {
+            start() { running.add(provider); started.push(provider); }
+            stop() { running.delete(provider); }
+            dispose() { this.stop(); }
+        };
+    }
+    const extension = { exports: {} };
+    vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, "../extension.js"), "utf8"), {
+        module: extension, exports: extension.exports, require: (name) => {
+            if (name === "vscode")
+                return api;
+            if (name === "./floatingPanel")
+                return module.exports;
+            if (name === "./sessionMonitor")
+                return { CodexSessionMonitor: monitor("codex") };
+            if (name === "./claudeSessionMonitor")
+                return { ClaudeSessionMonitor: monitor("claude") };
+            if (name === "./terminalMonitor")
+                return { TerminalMonitor: class extends monitor("terminal") {
+                        constructor() { super(); this.start(); }
+                    } };
+            if (name === "./notify")
+                return { initializeNotifications() { }, watchNotificationWindow() {
+                        running.add("focus");
+                        return { dispose() { running.delete("focus"); } };
+                    } };
+            throw new Error(name);
+        },
+    });
+    extension.exports.activate(context);
+    return { root, heartbeat, control, spawns, running, started, status, intervals,
+        change: (key) => changes.forEach((change) => change({ affectsConfiguration: (name) => name === "codexTaskCompanion." + key })),
+        command: (name) => callbacks.get("codexTaskCompanion." + name)(),
         close: () => {
-            panel.dispose();
+            context.subscriptions.forEach((item) => item.dispose());
+            strict_1.default.equal(running.size, 0);
+            strict_1.default.equal(intervals.size, 0);
             strict_1.default.equal(path.resolve(path.dirname(storage)), path.resolve(os.tmpdir()));
             fs.rmSync(storage, { recursive: true, force: true });
         } };
 }
-(0, node_test_1.default)("default startup launches hidden without creating a show request and keeps collecting activity", () => {
-    const f = fixture();
-    try {
-        strict_1.default.equal(f.spawns.length, 1);
-        strict_1.default.ok(f.spawns[0].includes("-StartHidden"));
-        strict_1.default.equal(fs.existsSync(f.control), false);
-        f.panel.accept({ key: "codex:test", provider: "codex", sessionId: "session", turnId: "turn", title: "Task", cwd: "C:/project", status: "running", startedAt: Date.now(), updatedAt: Date.now(), live: true });
-        strict_1.default.equal(f.panel.getDiagnostics().sessionCount, 1);
-    }
-    finally {
-        f.close();
-    }
-});
-(0, node_test_1.default)("a stale persisted show request is ignored by default startup", () => {
-    const f = fixture({ oldShow: true });
-    try {
-        const args = f.spawns[0];
-        strict_1.default.ok(args.includes("-StartHidden"));
-        strict_1.default.equal(args[args.indexOf("-InitialControlId") + 1], "old-show");
-        strict_1.default.equal(JSON.parse(fs.readFileSync(f.control, "utf8")).id, "old-show");
-    }
-    finally {
-        f.close();
-    }
-});
-(0, node_test_1.default)("opening another VS Code window does not change a healthy panel's manual visibility", () => {
-    for (const visible of [false, true]) {
-        const f = fixture({ visible });
+(0, node_test_1.default)("idle startup and configuration edits create no scanner, timer, provider reader or helper", () => {
+    for (const options of [{}, { oldShow: true }, { visible: false }, { enabled: false }]) {
+        const f = fixture(options);
         try {
+            f.change("claude.sessionLookbackDays");
+            f.change("codex.enabled");
+            strict_1.default.equal(f.running.size, 0);
+            strict_1.default.equal(f.intervals.size, 0);
             strict_1.default.equal(f.spawns.length, 0);
-            strict_1.default.equal(fs.existsSync(f.control), false);
-            strict_1.default.equal(f.panel.getDiagnostics().floatingWindowVisible, visible);
+            strict_1.default.equal(f.started.length, 0);
+            strict_1.default.equal(fs.existsSync(path.join(f.root, "windows")), false);
+            strict_1.default.equal(f.status.command, "codexTaskCompanion.toggleMonitoring");
+            strict_1.default.match(f.status.tooltip, /开始/);
         }
         finally {
             f.close();
         }
     }
 });
-(0, node_test_1.default)("manual show opens an existing hidden panel and explicitly shows a missing helper", async () => {
-    const f = fixture();
-    try {
-        await f.command("toggleFloatingWindow");
-        strict_1.default.equal(JSON.parse(fs.readFileSync(f.control, "utf8")).type, "show");
-        strict_1.default.equal(f.spawns.length, 1);
-        fs.unlinkSync(f.heartbeat);
-        await f.command("showFloatingWindow");
-        strict_1.default.equal(f.spawns.length, 2);
-        strict_1.default.equal(f.spawns[1].includes("-StartHidden"), false);
-    }
-    finally {
-        f.close();
+(0, node_test_1.default)("status bar starts once and stops all monitors, including when the panel setting was disabled", async () => {
+    for (const enabled of [true, false]) {
+        const f = fixture({ enabled });
+        try {
+            await f.command("toggleMonitoring");
+            await f.command("startMonitoring");
+            strict_1.default.equal(f.spawns.length, 1);
+            strict_1.default.equal(f.spawns[0].includes("-StartHidden"), false);
+            strict_1.default.deepEqual([...f.running].sort(), ["claude", "codex", "focus", "terminal", "view"]);
+            strict_1.default.equal(f.started.length, 3);
+            strict_1.default.match(f.status.tooltip, /停止/);
+            f.change("claude.sessionLookbackDays");
+            strict_1.default.equal(f.started.at(-1), "claude");
+            strict_1.default.equal(f.started.length, 4);
+            await f.command("toggleMonitoring");
+            strict_1.default.equal(f.running.size, 0);
+            strict_1.default.equal(f.intervals.size, 0);
+            strict_1.default.equal(JSON.parse(fs.readFileSync(f.control, "utf8")).type, "hide");
+            f.change("claude.enabled");
+            strict_1.default.equal(f.started.length, 4);
+            fs.unlinkSync(f.heartbeat);
+            await f.command("showFloatingWindow");
+            strict_1.default.equal(f.running.size, 5);
+            await f.command("hideFloatingWindow");
+            strict_1.default.equal(f.running.size, 0);
+        }
+        finally {
+            f.close();
+        }
     }
 });
-(0, node_test_1.default)("manually enabling collection refreshes the show request after a hidden startup", async () => {
-    const f = fixture({ enabled: false });
+(0, node_test_1.default)("local control events synchronize other windows and the panel X without an idle poller", async () => {
+    const f = fixture();
+    const waitFor = async (count) => {
+        for (let i = 0; i < 100 && f.running.size !== count; i++)
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        strict_1.default.equal(f.running.size, count);
+    };
     try {
+        fs.writeFileSync(f.control, JSON.stringify({ id: "open", type: "show", requestedAt: Date.now() }));
+        fs.writeFileSync(f.heartbeat, JSON.stringify({ pid: 42, visible: true, updatedAt: Date.now(), controlId: "open" }));
+        await waitFor(5);
+        fs.writeFileSync(f.control, JSON.stringify({ id: "close", type: "hide", requestedAt: Date.now() }));
+        await waitFor(0);
+        strict_1.default.equal(f.intervals.size, 0);
         strict_1.default.equal(f.spawns.length, 0);
-        await f.command("showFloatingWindow");
-        const args = f.spawns[0];
-        const ignored = args[args.indexOf("-InitialControlId") + 1];
-        const request = JSON.parse(fs.readFileSync(f.control, "utf8"));
-        strict_1.default.ok(args.includes("-StartHidden"));
-        strict_1.default.equal(request.type, "show");
-        strict_1.default.notEqual(request.id, ignored);
     }
     finally {
         f.close();
     }
 });
-(0, node_test_1.default)("automatic helper recovery keeps the default hidden behavior", () => {
-    const f = fixture();
+(0, node_test_1.default)("joining a visible shared panel starts monitoring, and losing the helper stops it", () => {
+    const f = fixture({ visible: true });
     try {
+        strict_1.default.equal(f.running.size, 5);
         fs.unlinkSync(f.heartbeat);
-        f.panel.lastLaunchAt = Date.now() - 30000;
-        f.panel.tick();
-        strict_1.default.equal(f.spawns.length, 2);
-        strict_1.default.ok(f.spawns[1].includes("-StartHidden"));
+        for (const tick of f.intervals)
+            tick();
+        strict_1.default.equal(f.running.size, 0);
+        strict_1.default.equal(f.spawns.length, 0);
+        strict_1.default.equal(f.intervals.size, 0);
+    }
+    finally {
+        f.close();
+    }
+});
+(0, node_test_1.default)("platforms without the helper can explicitly start and stop from the status bar", async () => {
+    const f = fixture({ platform: "linux" });
+    try {
+        strict_1.default.equal(f.running.size, 0);
+        await f.command("startMonitoring");
+        strict_1.default.deepEqual([...f.running].sort(), ["claude", "codex", "focus", "terminal"]);
+        await f.command("stopMonitoring");
+        strict_1.default.equal(f.running.size, 0);
+        strict_1.default.equal(f.spawns.length, 0);
     }
     finally {
         f.close();

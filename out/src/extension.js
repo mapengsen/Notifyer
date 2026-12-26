@@ -43,43 +43,58 @@ const terminalMonitor_1 = require("./terminalMonitor");
 const floatingPanel_1 = require("./floatingPanel");
 function activate(context) {
     (0, notify_1.initializeNotifications)(context);
-    const floatingPanel = new floatingPanel_1.FloatingPanel(context);
-    const sessionMonitor = new sessionMonitor_1.CodexSessionMonitor(floatingPanel.accept);
-    const claudeSessionMonitor = new claudeSessionMonitor_1.ClaudeSessionMonitor(floatingPanel.accept);
-    const terminalMonitor = new terminalMonitor_1.TerminalMonitor();
+    const sessionMonitor = new sessionMonitor_1.CodexSessionMonitor((...args) => floatingPanel.accept(...args));
+    const claudeSessionMonitor = new claudeSessionMonitor_1.ClaudeSessionMonitor((...args) => floatingPanel.accept(...args));
+    let terminalMonitor;
+    let notificationWindow;
+    const floatingPanel = new floatingPanel_1.FloatingPanel(context, (active) => {
+        if (active) {
+            notificationWindow = (0, notify_1.watchNotificationWindow)(context);
+            terminalMonitor = new terminalMonitor_1.TerminalMonitor();
+            void sessionMonitor.start();
+            void claudeSessionMonitor.start();
+        }
+        else {
+            sessionMonitor.stop();
+            claudeSessionMonitor.stop();
+            terminalMonitor?.dispose();
+            terminalMonitor = undefined;
+            notificationWindow?.dispose();
+            notificationWindow = undefined;
+        }
+    });
     const diagnostics = vscode.window.createOutputChannel("Notifyer");
-    context.subscriptions.push(floatingPanel, sessionMonitor, claudeSessionMonitor, terminalMonitor, diagnostics, vscode.commands.registerCommand("codexTaskCompanion.openSettings", () => vscode.commands.executeCommand("workbench.action.openSettings", "codexTaskCompanion")), vscode.commands.registerCommand("codexTaskCompanion.testNotification", () => (0, notify_1.notifyDesktop)("Notifyer", "桌面通知链路正常。")), vscode.commands.registerCommand("codexTaskCompanion.showDiagnostics", () => {
+    context.subscriptions.push(floatingPanel, sessionMonitor, claudeSessionMonitor, diagnostics, vscode.commands.registerCommand("codexTaskCompanion.openSettings", () => vscode.commands.executeCommand("workbench.action.openSettings", "codexTaskCompanion")), vscode.commands.registerCommand("codexTaskCompanion.testNotification", () => (0, notify_1.notifyDesktop)("Notifyer", "桌面通知链路正常。")), vscode.commands.registerCommand("codexTaskCompanion.showDiagnostics", () => {
         diagnostics.clear();
         diagnostics.appendLine("Notifyer diagnostics");
         diagnostics.appendLine(JSON.stringify({
             session: sessionMonitor.getDiagnostics(),
             claudeSession: claudeSessionMonitor.getDiagnostics(),
-            terminal: terminalMonitor.getDiagnostics(),
+            monitoring: floatingPanel.monitoring,
+            terminal: terminalMonitor?.getDiagnostics() ?? { enabled: false },
             notifications: (0, notify_1.getNotificationDiagnostics)(),
             floatingWindow: floatingPanel.getDiagnostics(),
             remoteName: vscode.env.remoteName ?? "",
         }, null, 2));
         diagnostics.show(true);
     }), vscode.workspace.onDidChangeConfiguration((event) => {
+        if (!floatingPanel.monitoring)
+            return;
         if (event.affectsConfiguration("codexTaskCompanion.codex.sessionPollMs") ||
             event.affectsConfiguration("codexTaskCompanion.codex.sessionLookbackDays") ||
             event.affectsConfiguration("codexTaskCompanion.codex.sessionsRoot") ||
             event.affectsConfiguration("codexTaskCompanion.codex.enabled") ||
-            event.affectsConfiguration("codexTaskCompanion.codex.notifyInitialScan") ||
-            event.affectsConfiguration("codexTaskCompanion.floatingWindow.enabled")) {
-            void sessionMonitor.restart();
+            event.affectsConfiguration("codexTaskCompanion.codex.notifyInitialScan")) {
+            void sessionMonitor.start();
         }
         if (event.affectsConfiguration("codexTaskCompanion.claude.sessionPollMs") ||
             event.affectsConfiguration("codexTaskCompanion.claude.sessionLookbackDays") ||
             event.affectsConfiguration("codexTaskCompanion.claude.projectsRoot") ||
             event.affectsConfiguration("codexTaskCompanion.claude.enabled") ||
-            event.affectsConfiguration("codexTaskCompanion.claude.notifyInitialScan") ||
-            event.affectsConfiguration("codexTaskCompanion.floatingWindow.enabled")) {
-            void claudeSessionMonitor.restart();
+            event.affectsConfiguration("codexTaskCompanion.claude.notifyInitialScan")) {
+            void claudeSessionMonitor.start();
         }
     }));
-    void sessionMonitor.start();
-    void claudeSessionMonitor.start();
 }
 function deactivate() {
     // VS Code disposes subscriptions registered by activate().

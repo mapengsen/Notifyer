@@ -27,23 +27,26 @@ The `main` branch contains the complete local Notifyer project: `src/`, `out/`, 
 | Codex and Claude Code | Main-task completion reminders with child-agent filtering. |
 | Terminal commands | Success/failure reminders; Python commands by default, with configurable command filtering. |
 | Notification delivery | Desktop, VS Code, or both; optional unfocused-window-only delivery and VS Code fallback when desktop delivery fails. |
-| Windows floating window | One shared view of running and unread conversations across VS Code windows in the same profile. Click Notifyer in the bottom-right VS Code status bar to show/hide it. |
+| Windows floating window | One shared view of running and unread conversations across VS Code windows in the same profile. Click Notifyer in the bottom-right VS Code status bar to start or stop monitoring. |
 | Review workflow | Select the completed chat inside VS Code or click its card to open it; confirmed identity removes only that pending result. Window activation or another chat never clears it. Manual review and persistence remain available. |
 | Appearance and controls | Sun/moon theme icons, night by default; bold project names lead each card, blue while running and yellow when unread. Gray provider/status text appears below the prompt, two font sizes smaller. Desktop notifications default off; resizing, pinning, dragging, collapse and hide persist. |
 | Local and remote projects | Local UI monitoring with accessible WSL, Remote SSH and container sessions. The floating window appears on the local Windows desktop. |
-| Reliability and diagnostics | Silent historical baseline, completion deduplication across windows, helper recovery, test notification and diagnostic commands. |
+| Reliability and diagnostics | Silent historical baseline, completion deduplication across windows, shared start and stop controls, test notification and diagnostic commands. |
 
 ## Getting started
 
 1. Install or update **Notifyer** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=pengsen.codex-task-companion). For a remote project, enable it in the local VS Code UI. Each window to be monitored needs this version enabled in the same profile.
-2. After updating, run **Developer: Reload Window** in each open VS Code window. Start a Codex / Claude Code conversation, or run a Python command in an integrated terminal.
-3. On Windows, the floating window starts hidden while status collection continues in the background. **Click Notifyer in the bottom-right VS Code status bar to show/hide it**, without opening the command palette. Click the sun/moon icon to change colors. Desktop notifications default to off; enable them with **桌面通知 关** or **Notifyer: Toggle Desktop Notifications** (available on all platforms). Click a card to open its exact conversation; confirmed selection marks that result reviewed. If selection cannot be confirmed, the reminder and manual checkmark remain available.
+2. After updating, run **Developer: Reload Window** in each open VS Code window. Older extension hosts keep scanning until reloaded.
+3. **Click Notifyer in the bottom-right status bar to start monitoring.** On Windows this opens the floating window for all windows in the same VS Code profile. New windows join while it is open. Click Notifyer again or use **×** to stop session scans, read-state synchronization and terminal reminders across the profile. On other platforms the switch controls the current window.
+4. Desktop reminders default to off. Use **桌面通知 关** or **Notifyer: Toggle Desktop Notifications** to enable them. Muting desktop alerts keeps the panel active.
 
 | Command palette action | Purpose |
 | --- | --- |
-| `Notifyer: Toggle Floating Window` | Show/hide the Windows floating window, as with the Notifyer status bar entry. |
+| `Notifyer: Start Session Monitoring` | Start monitoring and open the shared panel on Windows. |
+| `Notifyer: Stop Session Monitoring` | Stop session monitoring and terminal reminders. |
+| `Notifyer: Toggle Floating Window` | Toggle the Windows floating window and monitoring together. |
 | `Notifyer: Show Floating Window` | Open or restore the shared Windows floating window. |
-| `Notifyer: Hide Floating Window` | Hide the floating window. |
+| `Notifyer: Hide Floating Window` | Close the floating window and stop monitoring. |
 | `Notifyer: Toggle Desktop Notifications` | Toggle desktop reminders on any platform. Defaults to off; explicit choices persist. |
 | `Notifyer: Test Desktop Notification` | Test the configured notification delivery; the desktop switch applies here too. |
 | `Notifyer: Show Diagnostics` | Inspect session monitoring, notification delivery and helper health. |
@@ -63,6 +66,10 @@ The `main` branch contains the complete local Notifyer project: `src/`, `out/`, 
 Notifyer monitors the main-task status of AI agents such as Codex and Claude Code. When a task finishes, the extension sends a desktop notification. Child agents and background processes do not constantly interrupt you, keeping notifications useful.
 
 In WSL, Remote SSH, and container windows, Codex monitoring covers both the connected environment and the local UI environment by default. This allows the same VS Code window to detect tasks written by either remote Codex or local Codex Desktop. Set `codexTaskCompanion.codex.sessionsRoot` only when you want to monitor one explicit directory.
+
+Run **Notifyer: Open Settings** and search for **Session Lookback Days**. Set `codexTaskCompanion.claude.sessionLookbackDays` and `codexTaskCompanion.codex.sessionLookbackDays` independently. Both default to the last 24 hours. Choose 7 days, 30 days or all history (0) as needed. Existing explicit preferences take precedence.
+
+While stopped, Notifyer keeps the controls and a local listener for the shared switch. Any outstanding read may finish, but its result is discarded. When started, Notifyer checks file modification times before reading contents. It skips expired timestamped messages during replay and retains essential session metadata. By default, earlier completions are silent. Where file events are supported, only changed logs are checked between once-per-minute discovery passes. Local appends read new bytes and any incomplete line. For remote logs, the VS Code file API still transfers each changed, in-range file in full, independently in each connected window. **Notifyer: Show Diagnostics** reports `monitoring` and each provider's `running`, `pollCount` and `bytesRead` for the current run.
 
 Mounted remote homes such as `/data/home/user` are supported. Codex discovery uses the log's recent modification time, so continuing an older conversation still works even when its log remains in its original date directory. Inactive history is not downloaded, and resuming it does not resend old completion reminders. A Codex background server may remain alive after a turn completes; running cards follow observed conversation activity rather than the existence of a process.
 
@@ -98,7 +105,7 @@ Day colors (sample data):
 
 ![Windows floating session window in day colors](image/floating-panel-preview.png)
 
-On Windows, one shared desktop window starts hidden; click the bottom-right Notifyer status bar entry to show it. Background collection continues while hidden, and no extra desktop runtime is required. Opening another VS Code window preserves a panel you already opened manually. Install and enable this version of Notifyer in each VS Code window using the same VS Code profile. Remote SSH, WSL and container windows report sessions accessible to the local UI extension. The panel refreshes approximately every two seconds and shows each conversation's latest turn:
+On Windows, one shared desktop window opens when you start monitoring. No extra desktop runtime is required. Opening another VS Code window preserves a panel you already opened manually. Install and enable this version of Notifyer in each VS Code window using the same VS Code profile. Remote SSH, WSL and container windows report sessions accessible to the local UI extension. The panel refreshes approximately every two seconds and shows each conversation's latest turn:
 
 - **Running** with a continuously rotating indicator. Turns exceeding 500 minutes are hidden and excluded from the running count.
 - **Completed / error, awaiting review** with a blue dot for results observed after the initial scan. Opening the specific conversation through its card clears that result after confirmed selection; window activation alone never clears it. The **✓** button remains available for manual review. Acknowledgements synchronize across windows and survive restarts.
@@ -107,15 +114,15 @@ Only conversations with at least one open, recently reporting VS Code window app
 
 The default window fits approximately three compact cards; resize it freely and scroll for additional conversations. Titles use one line with an ellipsis; hover to read the stored excerpt. Persistent connection/focus explanations and the redundant SSH environment label are omitted. Running, unread and unanswered-question conversations appear. The 500-minute cutoff applies to the current turn's running time; its later completion can still appear for review, and a new turn is timed separately. Marking a result reviewed immediately removes its card; baseline history is hidden. Disconnected, aborted or quiet conversations are kept as unconfirmed internally and excluded from the running list. Long tools and approval waits can be quiet too; this does not indicate failure.
 
-Drag the header to move the panel. Click the sun/moon icon for day/night colors (night by default; daytime prompts remain black, project names retain their status color and the footer stays gray), **桌面通知 开 / 关** for shared desktop notifications (off by default), **置顶** to pin it, **− / +** to collapse/expand, and **×** to hide it. All preferences persist, including existing explicit notification choices. Muting desktop notifications preserves session tracking and unread results; explicitly configured VS Code notices remain enabled. **Click Notifyer in the bottom-right VS Code status bar to reopen the window; click again to hide it.** Its eye icon and tooltip track the shared visibility state across VS Code windows. The existing **Notifyer: Show Floating Window** and **Notifyer: Hide Floating Window** commands remain available.
+Drag the header to move the panel. Click the sun/moon icon for day/night colors (night by default; daytime prompts remain black, project names retain their status color and the footer stays gray), **桌面通知 开 / 关** for shared desktop notifications (off by default), **置顶** to pin it, **− / +** to collapse/expand, and **×** to stop monitoring and close the panel. All preferences persist, including existing explicit notification choices. Muting desktop notifications preserves session tracking and unread results; explicitly configured VS Code notices remain enabled. **Click Notifyer in the bottom-right VS Code status bar to resume monitoring. Click again to stop.** Its eye icon and tooltip track the shared visibility state across VS Code windows. The existing **Notifyer: Show Floating Window** and **Notifyer: Hide Floating Window** commands remain available.
 
 Click a card to return to its matching VS Code window and open the specific Codex/Claude conversation by session ID. Codex opens in its existing sidebar chat surface, without creating a conversation editor tab. A confirmed selection removes only that completed turn's pending card. Merely activating a window or another conversation never clears reminders. Navigation errors, unsupported selectors, mismatched environments and uncertain selection keep the reminder and manual checkmark available. Selecting the exact completed Codex/Claude tab directly inside VS Code now synchronizes review state too. Codex sidebar conversations synchronize through native per-conversation unread-to-read changes, with the observed completion turn and status retained. Claude editor selection is cross-checked against persisted session IDs and the current tab layout; provider-native per-session read changes also synchronize already-active editors and sidebar surfaces. Window focus or selection of another conversation never clears pending results in bulk. Unverifiable layouts or identities retain the reminder and checkmark. New turns/results arriving during navigation or verification remain unread. Selection synchronization only reads current VS Code/provider state, without changing those databases or session logs. Older VS Code runtimes without built-in readonly SQLite retain manual review for unverifiable Claude surfaces. If multiple windows match, choose the intended window first. Unknown workspace ownership and child agents remain excluded.
 
-Set `codexTaskCompanion.floatingWindow.enabled` to `false` to stop panel collection and hide it. Configure `codexTaskCompanion.floatingWindow.quietAfterMinutes` to adjust the quiet timeout. Existing notifications remain available. State and prompt title excerpts remain in local extension storage; this feature sends no additional data to external services.
+Set `codexTaskCompanion.floatingWindow.enabled` to `false` to stop panel collection and hide it. Configure `codexTaskCompanion.floatingWindow.quietAfterMinutes` to adjust the quiet timeout. Closing the panel pauses all automatic reminders. State and prompt title excerpts remain in local extension storage; this feature sends no additional data to external services.
 
 Developer checks: `npm run test:unit`; on Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-floating-panel.ps1` to validate native controls and generate a sample-data preview without opening a desktop window.
 
-If notifications work but the floating window is missing, click **Notifyer in the bottom-right status bar** of the connected VS Code window, or run **Notifyer: Show Floating Window**. After upgrading, run **Developer: Reload Window** once if the entry is missing. The panel appears on the local Windows desktop. Since 0.4.1, helper heartbeats detect unexpected exits and trigger recovery with backoff. For startup failures, run **Notifyer: Show Diagnostics** and inspect `floatingWindow.helperHealthy`, `lastError`, `panelError`, `lastExit`, and **Output → Notifyer Floating Window**.
+To open the floating window, click **Notifyer in the bottom-right status bar** of the connected VS Code window, or run **Notifyer: Show Floating Window**. After upgrading, run **Developer: Reload Window** once if the entry is missing. The panel appears on the local Windows desktop. If the helper exits unexpectedly, monitoring stops. Click Notifyer to start again. For startup failures, run **Notifyer: Show Diagnostics** and inspect `floatingWindow.helperHealthy`, `lastError`, `panelError`, `lastExit`, and **Output → Notifyer Floating Window**.
 
 # If an issue occurs:
 
@@ -134,6 +141,11 @@ Starting with 0.3.0, quota display has moved to the independent **Agent Center**
 Agent Center: [marketplace.visualstudio.com/items?itemName=pengsen.codex-claude-agent-status](https://marketplace.visualstudio.com/items?itemName=pengsen.codex-claude-agent-status)
 
 # Changelog
+
+## December 26, 2026 (0.4.30)
+
+1. Start monitoring manually. Closing the Windows panel stops session scans and automatic reminders across the profile.
+2. Choose the last 24 hours (default), 7 days, 30 days or all history for Claude and Codex independently. Reduce directory scans and prevent old Claude completion alerts on resume.
 
 ## November 8, 2026 (0.4.29)
 

@@ -7,7 +7,6 @@ import {
   normalizeTimestamp,
   normalizeTokenUsage,
   projectNameFromCwd,
-  remoteHomeFromWorkspacePath,
   shouldNotifySessionCompletion,
   truncate,
   workspacePathsOverlap,
@@ -15,6 +14,7 @@ import {
 } from "./core";
 import { notifyDesktop } from "./notify";
 import { SessionActivity, SessionActivityTracker } from "./sessionActivity";
+import { findRemoteHome, SessionLogMonitor } from "./sessionLogs";
 
 interface TurnState {
   cwd?: string;
@@ -28,10 +28,6 @@ interface TurnState {
 interface Tracker {
   activity: SessionActivityTracker;
   uri: vscode.Uri;
-  offset: number;
-  remainder: string;
-  lastKnownSize: number;
-  lastKnownMtimeMs: number;
   sessionId?: string;
   cwd?: string;
   isChild: boolean;
@@ -52,166 +48,45 @@ interface CompletionPayload {
   cwd?: string;
 }
 
-export class CodexSessionMonitor implements vscode.Disposable {
-  public constructor(private readonly onActivity: (activity: SessionActivity, remove?: boolean) => void = () => {}) {}
-  private readonly trackers = new Map<string, Tracker>();
-  private readonly baselineFileSizes = new Map<string, number>();
-  private readonly processedEventIds = new Set<string>();
-  private pollTimer: NodeJS.Timeout | undefined;
-  private pollInFlight = false;
-  private sessionsRootUris: vscode.Uri[] = [];
-  private lastError = "";
-  private pollCount = 0;
-  private notificationCount = 0;
+export class CodexSessionMonitor extends SessionLogMonitor<Tracker> {
+  public constructor(onActivity: (activity: SessionActivity, remove?: boolean) => void = () => {}) {
+    super("codex", onActivity);
+  }
   private skippedChildCount = 0;
   private skippedWorkspaceCount = 0;
   private skippedInitialScanCount = 0;
   private lastCompletionEvent: Record<string, unknown> | undefined;
 
-  public async start(): Promise<void> {
-    await this.restart();
-  }
-
-  public async restart(): Promise<void> {
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    this.pollTimer = undefined;
-    this.trackers.clear();
-    this.baselineFileSizes.clear();
-    this.processedEventIds.clear();
-    this.sessionsRootUris = [];
+  public override stop(): void {
+    super.stop();
     this.skippedChildCount = 0;
     this.skippedWorkspaceCount = 0;
     this.skippedInitialScanCount = 0;
     this.lastCompletionEvent = undefined;
-    await this.poll(false);
-    this.pollTimer = setInterval(() => void this.poll(true), this.getPollMs());
   }
 
-  public getDiagnostics(): Record<string, unknown> {
+  public override getDiagnostics(): Record<string, unknown> {
     return {
-      running: Boolean(this.pollTimer),
-      sessionsRoot: this.sessionsRootUris[0]?.toString() ?? "",
-      sessionsRoots: this.sessionsRootUris.map((root) => root.toString()),
-      trackedFileCount: this.trackers.size,
-      processedEventCount: this.processedEventIds.size,
-      pollCount: this.pollCount,
-      notificationCount: this.notificationCount,
+      ...super.getDiagnostics(),
       skippedChildCount: this.skippedChildCount,
       skippedWorkspaceCount: this.skippedWorkspaceCount,
       skippedInitialScanCount: this.skippedInitialScanCount,
       lastCompletionEvent: this.lastCompletionEvent,
-      lastError: this.lastError,
     };
   }
 
-  public dispose(): void {
-    if (this.pollTimer) clearInterval(this.pollTimer);
+  protected resolveRoots(active: () => boolean): Promise<vscode.Uri[]> {
+    return resolveSessionsRootUris(active);
   }
 
-  private async poll(emitNotifications: boolean): Promise<void> {
-    if (this.pollInFlight || !this.isEnabled()) return;
-    this.pollInFlight = true;
-    this.pollCount += 1;
-    try {
-      if (!this.sessionsRootUris.length) {
-        this.sessionsRootUris = await resolveSessionsRootUris();
-      }
-      if (!this.sessionsRootUris.length) return;
-      const seenFiles = new Set<string>();
-      for (const root of this.sessionsRootUris) {
-        const files = await collectRecentSessionFiles(root, this.getLookbackDays(), (uri, size, recent) => {
-          const key = uri.toString();
-          // Remember unread historical prefixes without downloading inactive logs.
-          // If an old conversation resumes later, only its appended records are live.
-          if (!this.trackers.has(key) && (!emitNotifications || !recent)) this.baselineFileSizes.set(key, size);
-        });
-        for (const file of files) {
-          const key = file.toString();
-          if (seenFiles.has(key)) continue;
-          seenFiles.add(key);
-          await this.refreshFile(file, emitNotifications);
-        }
-      }
-      this.lastError = "";
-    } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error);
-      console.error("[codex-task-companion] failed to poll Codex sessions", error);
-    } finally {
-      this.pollInFlight = false;
-    }
+  protected createTracker(uri: vscode.Uri): Tracker {
+    return {
+      activity: new SessionActivityTracker("codex", uri.toString(), this.onActivity),
+      uri, isChild: false, turns: new Map(),
+    };
   }
 
-  private async refreshFile(uri: vscode.Uri, emitNotifications: boolean): Promise<void> {
-    const key = uri.toString();
-    let tracker = this.trackers.get(key);
-    if (!tracker) {
-      tracker = {
-        activity: new SessionActivityTracker("codex", uri.toString(), this.onActivity),
-        uri,
-        offset: 0,
-        remainder: "",
-        lastKnownSize: 0,
-        lastKnownMtimeMs: 0,
-        isChild: false,
-        turns: new Map(),
-      };
-      this.trackers.set(key, tracker);
-      await this.processWholeFile(tracker, emitNotifications);
-      return;
-    }
-
-    const stat = await vscode.workspace.fs.stat(uri);
-    if (stat.size === tracker.lastKnownSize && stat.mtime <= tracker.lastKnownMtimeMs) return;
-    await this.processWholeFile(tracker, emitNotifications);
-  }
-
-  private async processWholeFile(tracker: Tracker, emitNotifications: boolean): Promise<void> {
-    const stat = await vscode.workspace.fs.stat(tracker.uri);
-    const bytes = await vscode.workspace.fs.readFile(tracker.uri);
-    const text = Buffer.from(bytes).toString("utf8");
-    if (text.length < tracker.offset) {
-      tracker.activity.reset();
-      tracker.offset = 0;
-      tracker.remainder = "";
-      tracker.sessionId = undefined;
-      tracker.cwd = undefined;
-      tracker.isChild = false;
-      tracker.turns.clear();
-      tracker.activeTurnId = undefined;
-      tracker.latestTokenUsage = undefined;
-      tracker.lastCompletedTokenUsage = undefined;
-    }
-
-    const baselineBytes = this.baselineFileSizes.get(tracker.uri.toString()) ?? 0;
-    if (tracker.offset === 0 && emitNotifications && baselineBytes > 0 && bytes.length >= baselineBytes) {
-      const prefix = Buffer.from(bytes.subarray(0, baselineBytes)).toString("utf8");
-      const boundary = prefix.lastIndexOf("\n") + 1;
-      for (const line of text.slice(0, boundary).split(/\r?\n/)) await this.processLine(tracker, line, false);
-      tracker.activity.flushBaseline();
-      tracker.offset = boundary;
-    }
-    this.baselineFileSizes.delete(tracker.uri.toString());
-    const combined = `${tracker.remainder}${text.slice(tracker.offset)}`;
-    tracker.offset = text.length;
-    tracker.lastKnownSize = stat.size;
-    tracker.lastKnownMtimeMs = stat.mtime;
-    if (!combined) return;
-
-    const lines = combined.split(/\r?\n/);
-    tracker.remainder = combined.endsWith("\n") ? "" : (lines.pop() ?? "");
-    for (const line of lines) await this.processLine(tracker, line, emitNotifications);
-    if (!emitNotifications) tracker.activity.flushBaseline();
-  }
-
-  private async processLine(tracker: Tracker, line: string, emitNotifications: boolean): Promise<void> {
-    if (!line.trim()) return;
-    let record: Record<string, unknown>;
-    try {
-      record = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
+  protected processRecord(tracker: Tracker, record: Record<string, unknown>, emitNotifications: boolean): void {
     tracker.activity.consume(record, emitNotifications);
 
     if (record.type === "session_meta") {
@@ -361,29 +236,17 @@ export class CodexSessionMonitor implements vscode.Disposable {
       .getConfiguration("codexTaskCompanion.codex")
       .get<boolean>("notifyInitialScan", false);
   }
-
-  private isEnabled(): boolean {
-    return vscode.workspace.getConfiguration("codexTaskCompanion.codex").get<boolean>("enabled", true);
-  }
-
-  private getPollMs(): number {
-    return Math.max(500, vscode.workspace.getConfiguration("codexTaskCompanion.codex").get<number>("sessionPollMs", 1500));
-  }
-
-  private getLookbackDays(): number {
-    return Math.max(1, Math.min(14, Math.floor(vscode.workspace.getConfiguration("codexTaskCompanion.codex").get<number>("sessionLookbackDays", 7))));
-  }
 }
 
-async function resolveSessionsRootUris(): Promise<vscode.Uri[]> {
+async function resolveSessionsRootUris(active: () => boolean): Promise<vscode.Uri[]> {
   const config = vscode.workspace.getConfiguration("codexTaskCompanion.codex");
   const configured = config.get<string>("sessionsRoot", "").trim();
   const folder = vscode.workspace.workspaceFolders?.[0];
-  if (configured) return [await resolveConfiguredRoot(configured, folder?.uri)];
+  if (configured) return [await resolveConfiguredRoot(configured, active, folder?.uri)];
 
   const roots: vscode.Uri[] = [];
   if (folder?.uri.scheme !== "file" && folder?.uri) {
-    const remoteHome = await findRemoteHome(folder.uri);
+    const remoteHome = await findRemoteHome(folder.uri, [".codex", "sessions"], active);
     if (remoteHome) roots.push(vscode.Uri.joinPath(remoteHome, ".codex", "sessions"));
   }
 
@@ -394,10 +257,10 @@ async function resolveSessionsRootUris(): Promise<vscode.Uri[]> {
   return [...unique.values()];
 }
 
-async function resolveConfiguredRoot(value: string, reference?: vscode.Uri): Promise<vscode.Uri> {
+async function resolveConfiguredRoot(value: string, active: () => boolean, reference?: vscode.Uri): Promise<vscode.Uri> {
   if (reference?.scheme !== "file" && reference) {
     if (value.startsWith("~")) {
-      const home = await findRemoteHome(reference);
+      const home = await findRemoteHome(reference, [".codex", "sessions"], active);
       return home ? vscode.Uri.joinPath(home, ...splitSegments(value.slice(1))) : reference;
     }
     if (value.startsWith("/")) return reference.with({ path: value.replace(/\\/g, "/") });
@@ -407,71 +270,6 @@ async function resolveConfiguredRoot(value: string, reference?: vscode.Uri): Pro
   if (value.startsWith("~")) return vscode.Uri.file(path.join(os.homedir(), value.slice(1)));
   if (path.isAbsolute(value)) return vscode.Uri.file(value);
   return vscode.Uri.file(path.join(reference?.fsPath ?? base, value));
-}
-
-async function findRemoteHome(reference: vscode.Uri): Promise<vscode.Uri | undefined> {
-  const candidates = new Set<string>();
-  const inferred = remoteHomeFromWorkspacePath(reference.path);
-  if (inferred) candidates.add(inferred);
-  if (reference.path === "/root" || reference.path.startsWith("/root/")) candidates.add("/root");
-  candidates.add("/root");
-  for (const base of ["/home", "/Users"]) {
-    try {
-      for (const [name, type] of await vscode.workspace.fs.readDirectory(reference.with({ path: base }))) {
-        if ((type & vscode.FileType.Directory) !== 0) candidates.add(path.posix.join(base, name));
-      }
-    } catch {
-      // Ignore directories that are not visible in this remote provider.
-    }
-  }
-  for (const candidate of candidates) {
-    const home = reference.with({ path: candidate });
-    try {
-      const stat = await vscode.workspace.fs.stat(vscode.Uri.joinPath(home, ".codex", "sessions"));
-      if ((stat.type & vscode.FileType.Directory) !== 0) return home;
-    } catch {
-      // Try the next candidate.
-    }
-  }
-  return undefined;
-}
-
-async function collectRecentSessionFiles(root: vscode.Uri, lookbackDays: number,
-  observed: (uri: vscode.Uri, size: number, recent: boolean) => void): Promise<vscode.Uri[]> {
-  const files: vscode.Uri[] = [];
-  // A resumed conversation keeps its original date directory. Discover by
-  // modification time across the tree, rather than by its creation-day folder.
-  await collectJsonlFiles(root, files, Date.now() - lookbackDays * 24 * 60 * 60 * 1000, observed);
-  return files;
-}
-
-async function collectJsonlFiles(folder: vscode.Uri, files: vscode.Uri[], cutoff: number,
-  observed: (uri: vscode.Uri, size: number, recent: boolean) => void): Promise<void> {
-  let entries: readonly [string, vscode.FileType][];
-  try {
-    entries = await vscode.workspace.fs.readDirectory(folder);
-  } catch {
-    return;
-  }
-  for (const [name, type] of entries) {
-    const uri = vscode.Uri.joinPath(folder, name);
-    if ((type & vscode.FileType.Directory) !== 0) {
-      await collectJsonlFiles(uri, files, cutoff, observed);
-    }
-  }
-  const candidates = entries.filter(([name, type]) => (type & vscode.FileType.File) !== 0 && name.toLowerCase().endsWith(".jsonl"));
-  // Bound remote metadata requests; inactive history is never downloaded.
-  for (let offset = 0; offset < candidates.length; offset += 16) {
-    await Promise.all(candidates.slice(offset, offset + 16).map(async ([name]) => {
-      const uri = vscode.Uri.joinPath(folder, name);
-      try {
-        const stat = await vscode.workspace.fs.stat(uri);
-        const recent = stat.mtime >= cutoff;
-        observed(uri, stat.size, recent);
-        if (recent) files.push(uri);
-      } catch { /* A session may disappear or rotate during discovery. */ }
-    }));
-  }
 }
 
 function matchesCurrentWorkspace(cwd: string | undefined): boolean {

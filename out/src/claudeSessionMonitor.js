@@ -40,126 +40,22 @@ const vscode = __importStar(require("vscode"));
 const core_1 = require("./core");
 const notify_1 = require("./notify");
 const sessionActivity_1 = require("./sessionActivity");
-class ClaudeSessionMonitor {
-    onActivity;
+const sessionLogs_1 = require("./sessionLogs");
+class ClaudeSessionMonitor extends sessionLogs_1.SessionLogMonitor {
     constructor(onActivity = () => { }) {
-        this.onActivity = onActivity;
+        super("claude", onActivity);
     }
-    trackers = new Map();
-    processedEventIds = new Set();
-    pollTimer;
-    pollInFlight = false;
-    projectsRootUri;
-    lastError = "";
-    pollCount = 0;
-    notificationCount = 0;
-    async start() {
-        await this.restart();
+    async resolveRoots(active) {
+        const root = await resolveClaudeProjectsRootUri(active);
+        return root ? [root] : [];
     }
-    async restart() {
-        if (this.pollTimer)
-            clearInterval(this.pollTimer);
-        this.pollTimer = undefined;
-        this.trackers.clear();
-        this.processedEventIds.clear();
-        this.projectsRootUri = undefined;
-        await this.poll(false);
-        this.pollTimer = setInterval(() => void this.poll(true), this.getPollMs());
-    }
-    getDiagnostics() {
+    createTracker(uri) {
         return {
-            running: Boolean(this.pollTimer),
-            projectsRoot: this.projectsRootUri?.toString() ?? "",
-            trackedFileCount: this.trackers.size,
-            processedEventCount: this.processedEventIds.size,
-            pollCount: this.pollCount,
-            notificationCount: this.notificationCount,
-            lastError: this.lastError,
+            activity: new sessionActivity_1.SessionActivityTracker("claude", uri.toString(), this.onActivity),
+            uri, isSidechain: false,
         };
     }
-    dispose() {
-        if (this.pollTimer)
-            clearInterval(this.pollTimer);
-    }
-    async poll(emitNotifications) {
-        if (this.pollInFlight || !this.isEnabled())
-            return;
-        this.pollInFlight = true;
-        this.pollCount += 1;
-        try {
-            this.projectsRootUri ??= await resolveClaudeProjectsRootUri();
-            if (!this.projectsRootUri)
-                return;
-            const files = await collectRecentJsonlFiles(this.projectsRootUri, this.getLookbackDays());
-            for (const file of files)
-                await this.refreshFile(file, emitNotifications);
-            this.lastError = "";
-        }
-        catch (error) {
-            this.lastError = error instanceof Error ? error.message : String(error);
-            console.error("[codex-task-companion] failed to poll Claude sessions", error);
-        }
-        finally {
-            this.pollInFlight = false;
-        }
-    }
-    async refreshFile(uri, emitNotifications) {
-        const key = uri.toString();
-        let tracker = this.trackers.get(key);
-        if (!tracker) {
-            tracker = {
-                activity: new sessionActivity_1.SessionActivityTracker("claude", uri.toString(), this.onActivity),
-                uri,
-                offset: 0,
-                remainder: "",
-                lastKnownSize: 0,
-                lastKnownMtimeMs: 0,
-                isSidechain: false,
-            };
-            this.trackers.set(key, tracker);
-            await this.processWholeFile(tracker, emitNotifications);
-            return;
-        }
-        const stat = await vscode.workspace.fs.stat(uri);
-        if (stat.size === tracker.lastKnownSize && stat.mtime <= tracker.lastKnownMtimeMs)
-            return;
-        await this.processWholeFile(tracker, emitNotifications);
-    }
-    async processWholeFile(tracker, emitNotifications) {
-        const stat = await vscode.workspace.fs.stat(tracker.uri);
-        const bytes = await vscode.workspace.fs.readFile(tracker.uri);
-        const text = Buffer.from(bytes).toString("utf8");
-        if (text.length < tracker.offset) {
-            tracker.activity.reset();
-            tracker.offset = 0;
-            tracker.remainder = "";
-            tracker.sessionId = undefined;
-            tracker.cwd = undefined;
-            tracker.isSidechain = false;
-        }
-        const combined = `${tracker.remainder}${text.slice(tracker.offset)}`;
-        tracker.offset = text.length;
-        tracker.lastKnownSize = stat.size;
-        tracker.lastKnownMtimeMs = stat.mtime;
-        if (!combined)
-            return;
-        const lines = combined.split(/\r?\n/);
-        tracker.remainder = combined.endsWith("\n") ? "" : (lines.pop() ?? "");
-        for (const line of lines)
-            this.processLine(tracker, line, emitNotifications);
-        if (!emitNotifications)
-            tracker.activity.flushBaseline();
-    }
-    processLine(tracker, line, emitNotifications) {
-        if (!line.trim())
-            return;
-        let record;
-        try {
-            record = JSON.parse(line);
-        }
-        catch {
-            return;
-        }
+    processRecord(tracker, record, emitNotifications) {
         tracker.activity.consume(record, emitNotifications);
         tracker.sessionId = stringValue(record.sessionId) ?? tracker.sessionId;
         tracker.cwd = stringValue(record.cwd) ?? tracker.cwd;
@@ -200,35 +96,26 @@ class ClaudeSessionMonitor {
             .getConfiguration("codexTaskCompanion.claude")
             .get("notifyInitialScan", false);
     }
-    isEnabled() {
-        return vscode.workspace.getConfiguration("codexTaskCompanion.claude").get("enabled", true);
-    }
-    getPollMs() {
-        return Math.max(500, vscode.workspace.getConfiguration("codexTaskCompanion.claude").get("sessionPollMs", 1500));
-    }
-    getLookbackDays() {
-        return Math.max(1, Math.min(30, Math.floor(vscode.workspace.getConfiguration("codexTaskCompanion.claude").get("sessionLookbackDays", 7))));
-    }
 }
 exports.ClaudeSessionMonitor = ClaudeSessionMonitor;
-async function resolveClaudeProjectsRootUri() {
+async function resolveClaudeProjectsRootUri(active) {
     const config = vscode.workspace.getConfiguration("codexTaskCompanion.claude");
     const configured = config.get("projectsRoot", "").trim();
     if (configured)
-        return resolveConfiguredRoot(configured);
+        return resolveConfiguredRoot(configured, active);
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (folder?.uri.scheme !== "file" && folder?.uri) {
-        const home = await findRemoteHome(folder.uri);
+        const home = await (0, sessionLogs_1.findRemoteHome)(folder.uri, [".claude", "projects"], active);
         return home ? vscode.Uri.joinPath(home, ".claude", "projects") : undefined;
     }
     const configDir = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
     return vscode.Uri.file(path.join(configDir, "projects"));
 }
-async function resolveConfiguredRoot(value) {
+async function resolveConfiguredRoot(value, active) {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (folder?.uri.scheme !== "file" && folder?.uri) {
         if (value.startsWith("~")) {
-            const home = await findRemoteHome(folder.uri);
+            const home = await (0, sessionLogs_1.findRemoteHome)(folder.uri, [".claude", "projects"], active);
             return home ? vscode.Uri.joinPath(home, ...splitSegments(value.slice(1))) : folder.uri;
         }
         if (value.startsWith("/"))
@@ -238,67 +125,6 @@ async function resolveConfiguredRoot(value) {
     if (isWindowsAbsolute(value) || path.isAbsolute(value))
         return vscode.Uri.file(value);
     return vscode.Uri.file(path.join(os.homedir(), value));
-}
-async function findRemoteHome(reference) {
-    const candidates = new Set();
-    const inferred = (0, core_1.remoteHomeFromWorkspacePath)(reference.path);
-    if (inferred)
-        candidates.add(inferred);
-    candidates.add("/root");
-    for (const base of ["/home", "/Users"]) {
-        try {
-            for (const [name, type] of await vscode.workspace.fs.readDirectory(reference.with({ path: base }))) {
-                if ((type & vscode.FileType.Directory) !== 0)
-                    candidates.add(path.posix.join(base, name));
-            }
-        }
-        catch {
-            // Ignore remote directories that are not visible to this workspace provider.
-        }
-    }
-    for (const candidate of candidates) {
-        const home = reference.with({ path: candidate });
-        try {
-            const stat = await vscode.workspace.fs.stat(vscode.Uri.joinPath(home, ".claude", "projects"));
-            if ((stat.type & vscode.FileType.Directory) !== 0)
-                return home;
-        }
-        catch {
-            // Try the next candidate.
-        }
-    }
-    return undefined;
-}
-async function collectRecentJsonlFiles(root, lookbackDays) {
-    const files = [];
-    const cutoff = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
-    await collectJsonlFiles(root, files, cutoff);
-    return files;
-}
-async function collectJsonlFiles(folder, files, cutoff) {
-    let entries;
-    try {
-        entries = await vscode.workspace.fs.readDirectory(folder);
-    }
-    catch {
-        return;
-    }
-    for (const [name, type] of entries) {
-        const uri = vscode.Uri.joinPath(folder, name);
-        if ((type & vscode.FileType.Directory) !== 0) {
-            await collectJsonlFiles(uri, files, cutoff);
-        }
-        else if ((type & vscode.FileType.File) !== 0 && name.toLowerCase().endsWith(".jsonl")) {
-            try {
-                const stat = await vscode.workspace.fs.stat(uri);
-                if (stat.mtime >= cutoff)
-                    files.push(uri);
-            }
-            catch {
-                // The session may be rotated while it is being scanned.
-            }
-        }
-    }
 }
 function summarizeClaudeAssistant(record) {
     const message = asRecord(record.message);
